@@ -1,6 +1,6 @@
-# SW-Hub — Modular SolarWinds Management Console
+# SW-Hub - Modular SolarWinds Management Console
 
-An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** built on PowerShell, SWQL/SWIS, and a zero-dependency local Web Console styled to match the SolarWinds interface—without Orion's wasted whitespace or touching IIS.
+An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** built on PowerShell, SWQL/SWIS, and a zero-dependency local Web Console styled to match the SolarWinds interface-without Orion's wasted whitespace or touching IIS.
 
 ---
 
@@ -21,7 +21,7 @@ An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** bu
 | **Core Engine (`core/SwHub.Core.psm1`)** | **Live** | Shared SWIS connection manager (`Auto`/`Local`/`Remote`), DPAPI credential vault, parameterized SWQL node targeting, and structured daily logging. |
 | **CLI Launcher (`Start-SwHub.ps1`)** | **Live** | Dynamic `#HUB_META_*` module scanner for `modules/`. |
 | **Up/Up Interface Discovery (`modules/Interfaces/Discover-UpInterfaces.ps1`)** | **v1.2.0 (Live Verified)** | Dry-run & selective live `-Commit` verified on `oriondev` via both CLI and Web UI. Filters strictly for unmonitored Up/Up interfaces with real descriptions (excludes virtual Cisco/MPLS layers and bare port abbreviations). Supports `-NodeIds`, `-OnlyKeys`, `-SwisConnection`, `-AsJson`, and `-PassThru`. |
-| **Web Console (`web/Start-SwHubWeb.ps1`)** | **Track A — M2 Complete** | Zero-dependency PowerShell HTTP server (`localhost:8085`), SolarWinds UI color theme, live SWIS connection bar & KPI pulse, RAM-only server switcher, dynamic module sidebar, interactive Interface Discovery table (sort, filter, `Shift+Click`, selective **Commit**), and color-coded log viewer. |
+| **Web Console (`web/Start-SwHubWeb.ps1`)** | **Track A - M2 Complete** | Zero-dependency PowerShell HTTP server (`localhost:8085`), SolarWinds UI color theme, live SWIS connection bar & KPI pulse, RAM-only server switcher, dynamic module sidebar, interactive Interface Discovery table (sort, filter, `Shift+Click`, selective **Commit**), and color-coded log viewer. |
 
 ---
 
@@ -29,11 +29,11 @@ An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** bu
 
 Each major directory includes its own focused `README.md` covering parameters, rules, and usage:
 
-* **[`/core/README.md`](core/README.md)** — Shared `SwHub.Core.psm1` functions and `Auto` / `Local` / `Remote` auth order.
-* **[`/config/README.md`](config/README.md)** — `settings.json` keys, DPAPI vault details, and per-machine setup.
-* **[`/web/README.md`](web/README.md)** — Launching/stopping the Web Console, file map, and active JSON API routes.
-* **[`/modules/README.md`](modules/README.md)** — Plugin auto-registration contract (`#HUB_META_*`) and module coding standards.
-* **[`/modules/Interfaces/README.md`](modules/Interfaces/README.md)** — `Discover-UpInterfaces.ps1` filtering rules, Web UI workflow, and CLI examples.
+* **[`/core/README.md`](core/README.md)** - Shared `SwHub.Core.psm1` functions and `Auto` / `Local` / `Remote` auth order.
+* **[`/config/README.md`](config/README.md)** - `settings.json` keys, DPAPI vault details, and per-machine setup.
+* **[`/web/README.md`](web/README.md)** - Launching/stopping the Web Console, file map, and active JSON API routes.
+* **[`/modules/README.md`](modules/README.md)** - Plugin auto-registration contract (`#HUB_META_*`) and module coding standards.
+* **[`/modules/Interfaces/README.md`](modules/Interfaces/README.md)** - `Discover-UpInterfaces.ps1` filtering rules, Web UI workflow, and CLI examples.
 
 ---
 
@@ -92,11 +92,11 @@ Edit `config/settings.json` and set your target `OrionServer`, `ConnectionMode` 
 ```powershell
 .\web\Start-SwHubWeb.ps1 -OpenBrowser
 ```
-Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `Ctrl+C` in the terminal—or click **Stop** in the top-right nav bar—to shut down cleanly.
+Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `Ctrl+C` in the terminal-or click **Stop** in the top-right nav bar-to shut down cleanly.
 
 ### 4. Run Modules via CLI (Example)
 ```powershell
-# Safe Dry-Run preview on a single node (default — zero changes)
+# Safe Dry-Run preview on a single node (default - zero changes)
 .\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%"
 
 # Live Commit (adds matching Up/Up interfaces with default pollers)
@@ -122,22 +122,22 @@ See [`modules/README.md`](modules/README.md) for the full coding standards (shar
 
 ## Roadmap
 
-### Track A — Web Console & Interactive Workflows
-- [x] **M1 — Hub Shell & Theme:** Zero-dependency PowerShell web server, SolarWinds UI palette, live SWIS connection bar/modal, dynamic module scanner, and color-coded log viewer.
-- [x] **M2 — Interactive Interface Discovery:** Web filter form, sortable/filterable Dry-Run preview table, full-row click & `Shift+Click` range selection, and selective **Commit Selected**.
-- [ ] **M3 — Custom Properties (CP) Engine:**
+### Track A - Web Console & Interactive Workflows
+- [x] **M1 - Hub Shell & Theme:** Zero-dependency PowerShell web server, SolarWinds UI palette, live SWIS connection bar/modal, dynamic module scanner, and color-coded log viewer.
+- [x] **M2 - Interactive Interface Discovery:** Web filter form, sortable/filterable Dry-Run preview table, full-row click & `Shift+Click` range selection, and selective **Commit Selected**.
+- [ ] **M3 - Custom Properties (CP) Engine:**
   - [ ] Pre-run default Node/Interface CP assignment.
   - [ ] Inline & bulk on-the-fly CP editing directly in the Dry-Run preview table.
   - [ ] Post-add CP tagging for newly added or existing entities.
   - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with *"Auto-Matched"* preview badges and manual override.
-- [ ] **M4 — Generic Module Runner & Polish:** Metadata-driven auto-forms for any dropped-in module, log downloads, and optional dark mode toggle.
+- [ ] **M4 - Generic Module Runner & Polish:** Metadata-driven auto-forms for any dropped-in module, log downloads, and optional dark mode toggle.
 
-### Track B — Core PowerShell Module Expansion
+### Track B - Core PowerShell Module Expansion
 - [ ] Nodes management (add, remove, edit, unmanage/remanage, bulk CP updates).
 - [ ] Interfaces & Volumes management.
 - [ ] Alerts & Reports helpers.
 
-### Track C — Legacy Script Modernization & Hub Unification
+### Track C - Legacy Script Modernization & Hub Unification
 - [ ] Audit and convert older scripts dropped into `legacy_inbox/` into standard `#HUB_META_*` modules.
 - [ ] Integrate `Orion-Views-Manager` (Export/Import) as a `modules/Views/` plugin.
 - [ ] Exportable read-only Orion-native JS widgets (`/Orion/Services/Information.asmx/QueryWithParameters`) for embedding directly inside SolarWinds dashboards.

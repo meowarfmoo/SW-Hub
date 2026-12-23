@@ -1,0 +1,14 @@
+# Logs and local runtime outputs
+logs/
+*.log
+
+# Local credentials & machine-specific settings
+*.xml
+config/settings.json
+
+# Legacy inbox (keep un-audited old scripts local until cleaned)
+legacy_inbox/
+
+# OS & editor noise
+.DS_Store
+Thumbs.db

@@ -1,6 +1,6 @@
-# /core — Shared SW-Hub Engine
+# /core - Shared SW-Hub Engine
 
-Houses `SwHub.Core.psm1`, the single shared PowerShell module imported by every CLI script, hub module, and the Web Console. No module should implement its own SWIS connection or logging logic—everything goes through here.
+Houses `SwHub.Core.psm1`, the single shared PowerShell module imported by every CLI script, hub module, and the Web Console. No module should implement its own SWIS connection or logging logic-everything goes through here.
 
 ## Exported Functions
 

@@ -25,7 +25,7 @@ $CoreModule  = Join-Path $HubRoot "core\SwHub.Core.psm1"
 Import-Module $CoreModule -Force
 $script:HubConfig = Get-SwHubConfig -ConfigPath $ConfigPath
 
-# Session state lives strictly in RAM—nothing sensitive ever touches disk.
+# Session state lives strictly in RAM-nothing sensitive ever touches disk.
 $script:Session = [ordered]@{
     OrionServer    = $script:HubConfig.OrionServer
     ConnectionMode = if ($script:HubConfig.ConnectionMode) { $script:HubConfig.ConnectionMode } else { "Auto" }
@@ -377,14 +377,14 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Interface Discovery — Dry-Run Scan
+        # API: Interface Discovery - Dry-Run Scan
         if ($method -eq "POST" -and $path -eq "/api/modules/discover-interfaces/scan") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-DiscoverInterfacesScan -Body $body)
             return
         }
 
-        # API: Interface Discovery — Selective Live Commit
+        # API: Interface Discovery - Selective Live Commit
         if ($method -eq "POST" -and $path -eq "/api/modules/discover-interfaces/commit") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-DiscoverInterfacesCommit -Body $body)

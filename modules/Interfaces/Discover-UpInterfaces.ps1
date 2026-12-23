@@ -72,7 +72,7 @@ function Test-HasInterfaceDescription {
 
 #region 03. NODE TARGETING
 if ($NodeIds -and $NodeIds.Count -gt 0) {
-    # Direct NodeID targeting (strictly cast to ints—zero SWQL injection risk).
+    # Direct NodeID targeting (strictly cast to ints-zero SWQL injection risk).
     $idList = ($NodeIds | ForEach-Object { [int]$_ } | Select-Object -Unique) -join ','
     $nodes  = @(Get-SwisData -SwisConnection $swis -Query @"
 SELECT N.NodeID, N.Caption, N.IPAddress, N.Vendor, N.MachineType, N.IOSVersion

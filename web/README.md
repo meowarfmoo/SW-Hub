@@ -1,4 +1,4 @@
-# /web — SW-Hub Local Web Console
+# /web - SW-Hub Local Web Console
 
 Zero-dependency browser interface for `SW-Hub`, powered by PowerShell's built-in `.NET HttpListener` and styled to match the SolarWinds Platform color scheme without touching IIS.
 
@@ -24,13 +24,13 @@ From `C:\Dev\SW-Hub`:
 
 ## Active API Endpoints
 
-* `GET /api/health` — Returns current server, connection mode, and credential vault status.
-* `POST /api/connection/test` — Tests (or switches) the active SWIS target server/mode and returns live Node/Interface counts.
-* `GET /api/modules` — Dynamically scans `modules\` for `#HUB_META_*` scripts.
-* `POST /api/modules/discover-interfaces/scan` — Runs `Discover-UpInterfaces.ps1` in safe Dry-Run mode.
-* `POST /api/modules/discover-interfaces/commit` — Commits only the user-checked `NodeID:ifIndex` rows.
-* `GET /api/logs` / `GET /api/logs?file=<name>` — Lists daily logs or returns the last 400 lines of a specific log.
-* `POST /api/shutdown` — Cleanly stops the local listener loop.
+* `GET /api/health` - Returns current server, connection mode, and credential vault status.
+* `POST /api/connection/test` - Tests (or switches) the active SWIS target server/mode and returns live Node/Interface counts.
+* `GET /api/modules` - Dynamically scans `modules\` for `#HUB_META_*` scripts.
+* `POST /api/modules/discover-interfaces/scan` - Runs `Discover-UpInterfaces.ps1` in safe Dry-Run mode.
+* `POST /api/modules/discover-interfaces/commit` - Commits only the user-checked `NodeID:ifIndex` rows.
+* `GET /api/logs` / `GET /api/logs?file=<name>` - Lists daily logs or returns the last 400 lines of a specific log.
+* `POST /api/shutdown` - Cleanly stops the local listener loop.
 
 ## Switching Servers Safely
 

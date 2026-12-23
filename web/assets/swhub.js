@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Shall we play a game?" — Frontend controller for SW-Hub (Track A - M2).
+// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M2).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -146,7 +146,7 @@ const SwHubUI = {
         document.getElementById('kpi-web-server').textContent = `Web Engine: ${res.orionWebServer || 'OK'} @ ${res.testedAt}`;
         document.getElementById('kpi-nodes').textContent = Number(res.nodeCount).toLocaleString();
         document.getElementById('kpi-interfaces').textContent = Number(res.interfaceCount).toLocaleString();
-        this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) — ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
+        this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
       } else {
         dot.className = 'status-dot dot-down';
         document.getElementById('kpi-web-server').textContent = `Failed @ ${res.testedAt}`;
@@ -312,7 +312,7 @@ const SwHubUI = {
 };
 // #endregion 03. CORE HUB UI CONTROLLER
 
-// #region 04. MODULE CONTROLLER — INTERFACE DISCOVERY (M2)
+// #region 04. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
 const DiscoverUI = {
   rows: [],
   visibleRows: [],
@@ -359,7 +359,7 @@ const DiscoverUI = {
       this.selectedKeys.clear();
       this.lastClickedIdx = null;
 
-      meta.textContent = `Scanned ${data.nodeCount} node(s) on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s — found ${this.rows.length} new Up/Up interface(s) with descriptions.`;
+      meta.textContent = `Scanned ${data.nodeCount} node(s) on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s - found ${this.rows.length} new Up/Up interface(s) with descriptions.`;
       SwHubUI.log(`Dry-Run complete: ${this.rows.length} interface(s) across ${data.nodeCount} node(s).`, 'ok');
       this.renderTable();
       SwHubUI.loadLogs();
@@ -571,7 +571,7 @@ const DiscoverUI = {
         }
       });
 
-      meta.textContent = `Commit finished on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s — Added: ${data.addedCount}, Failed: ${data.failedCount}.`;
+      meta.textContent = `Commit finished on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s - Added: ${data.addedCount}, Failed: ${data.failedCount}.`;
       SwHubUI.log(`Commit complete: ${data.addedCount} added, ${data.failedCount} failed.`, data.failedCount > 0 ? 'warn' : 'ok');
 
       this.renderTable();
@@ -584,7 +584,7 @@ const DiscoverUI = {
     }
   }
 };
-// #endregion 04. MODULE CONTROLLER — INTERFACE DISCOVERY (M2)
+// #endregion 04. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {

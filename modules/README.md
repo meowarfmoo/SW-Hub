@@ -1,4 +1,4 @@
-# /modules — Drop-In Plugin Modules
+# /modules - Drop-In Plugin Modules
 
 Every operational SolarWinds script lives here, organized by entity folder (`Interfaces\`, `Nodes\`, `Volumes\`, `Alerts\`, `Reports\`, and future `Views\`).
 
@@ -13,7 +13,7 @@ Both the CLI launcher (`Start-SwHub.ps1`) and the Web Console (`web\Start-SwHubW
 #HUB_META_DESC: One-line summary shown in the CLI menu and Web UI cards.
 ```
 
-Drop a `.ps1` file with those headers into any subfolder and click **Rescan** in the Web Console—it registers automatically.
+Drop a `.ps1` file with those headers into any subfolder and click **Rescan** in the Web Console-it registers automatically.
 
 ## Module Standards
 

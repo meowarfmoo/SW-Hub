@@ -1,8 +1,8 @@
-# /modules/Interfaces — Interface Management Modules
+# /modules/Interfaces - Interface Management Modules
 
 ## `Discover-UpInterfaces.ps1` (v1.2.0)
 
-Discovers **unmonitored** interfaces on targeted SNMP nodes and adds **only** those that are operationally useful—keeping junk/blank ports out of Orion.
+Discovers **unmonitored** interfaces on targeted SNMP nodes and adds **only** those that are operationally useful-keeping junk/blank ports out of Orion.
 
 ### Filtering Rules (What Passes vs. What Gets Skipped)
 
@@ -24,7 +24,7 @@ An interface is included **only** when all four conditions are true:
 ### Using via CLI
 
 ```powershell
-# Safe Dry-Run preview (default — makes zero changes)
+# Safe Dry-Run preview (default - makes zero changes)
 .\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%"
 
 # Filter by Vendor + Model

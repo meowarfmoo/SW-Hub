@@ -1,11 +1,11 @@
-# /config — Machine-Specific Settings & Rules
+# /config - Machine-Specific Settings & Rules
 
 Stores configuration templates (tracked in Git) and local machine overrides (git-ignored so dev/prod/laptop configs never collide).
 
 ## Files
 
 * **`settings.example.json` (Tracked in Git):** Clean template showing all supported keys. Update this whenever a new config key is added.
-* **`settings.json` (Git-Ignored — Local Only):** Active configuration read by `SwHub.Core.psm1`. Copy from `settings.example.json` once per machine.
+* **`settings.json` (Git-Ignored - Local Only):** Active configuration read by `SwHub.Core.psm1`. Copy from `settings.example.json` once per machine.
 * **`cp-rules.example.json` / `cp-rules.json` *(Coming in M3)*:** Regex/nomenclature rules for automatic Custom Property assignment.
 
 ## `settings.json` Keys

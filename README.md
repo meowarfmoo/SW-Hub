@@ -1,4 +1,123 @@
-# SW-Hub
+# SW-Hub — Modular SolarWinds Management Console
 
-Modular SolarWinds Management Hub (PowerShell + SWQL + future Web/Orion JS UI).
+An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** built on PowerShell, SWQL/SWIS, and a zero-dependency local Web UI styled to match the SolarWinds interface—without Orion's wasted whitespace or touching IIS.
 
+---
+
+## Core Design Principles
+
+* **Upgrade-Proof & Self-Contained:** Runs locally from `C:\Dev\SW-Hub` (laptop, jump box, or directly on an Orion server) with zero edits to SolarWinds web/IIS directories.
+* **Dry-Run First, Commit Second:** Write-capable modules default to safe preview mode so changes are inspected and filtered before anything touches Orion.
+* **Plugin-Driven Architecture:** Drop any `.ps1` script with `#HUB_META_*` headers into `modules/<Category>/` and both the CLI launcher and Web Console register it automatically.
+* **Single Core Engine:** All SWIS connections, DPAPI credential handling, node targeting, and logging flow through `core/SwHub.Core.psm1`.
+* **Local & Remote Aware:** Automatically detects whether it is running on an Orion server (`Local` / Trusted) or remotely (`Remote` / DPAPI vault or RAM-only session credentials).
+
+---
+
+## Current Status
+
+| Component | Version / State | Notes |
+| :--- | :--- | :--- |
+| **Core Engine (`SwHub.Core.psm1`)** | **Live** | SWIS connection manager (`Auto`/`Local`/`Remote`), DPAPI credential vault, SWQL node targeting, structured daily logging. |
+| **CLI Launcher (`Start-SwHub.ps1`)** | **Live** | Dynamic module scanner for `modules/`. |
+| **Up/Up Interface Discovery (`Discover-UpInterfaces.ps1`)** | **v1.1.1 (Live Verified)** | Dry-run & live `-Commit` verified on `oriondev`. Filters strictly for unmonitored Up/Up interfaces with real descriptions (excludes virtual Cisco/MPLS layers and bare port abbreviations). |
+| **Web Console (`web/Start-SwHubWeb.ps1`)** | **Track A — M1 Complete** | Zero-dependency PowerShell HTTP server (`localhost:8085`), SolarWinds UI color theme, live SWIS connection bar & KPI pulse, dynamic module sidebar, and color-coded log viewer. |
+
+---
+
+## Repository Layout
+
+```text
+SW-Hub/
+├── config/
+│   ├── settings.example.json       # Tracked config template (copy to settings.json per machine)
+│   └── settings.json               # Local machine config (git-ignored)
+├── core/
+│   └── SwHub.Core.psm1             # Shared SWIS, auth, targeting & logging engine
+├── modules/
+│   ├── Alerts/
+│   ├── Interfaces/
+│   │   └── Discover-UpInterfaces.ps1
+│   ├── Nodes/
+│   ├── Reports/
+│   └── Volumes/
+├── web/
+│   ├── Start-SwHubWeb.ps1          # Built-in .NET HttpListener web server
+│   ├── index.html                  # Hub shell & views
+│   └── assets/
+│       ├── swhub.css               # SolarWinds-themed compact UI
+│       └── swhub.js                # API service layer & UI controller
+├── logs/                           # Daily module & web logs (git-ignored)
+├── legacy_inbox/                   # Staging area for older scripts awaiting conversion (git-ignored)
+├── Start-SwHub.ps1                 # CLI module launcher
+└── Create-SwHubFolderStructure.ps1 # Initial directory scaffold script
+```
+
+---
+
+## Quick Start (Per Machine)
+
+### 1. Prerequisites
+* Windows PowerShell 5.1+ or PowerShell 7+
+* `SwisPowerShell` module installed (`Install-Module SwisPowerShell`)
+
+### 2. One-Time Local Configuration
+`config/settings.json` is intentionally git-ignored so each machine can target its own environment (`oriondev`, `orionprod`, or `Local` on-server) without Git conflicts.
+
+```powershell
+Copy-Item .\config\settings.example.json .\config\settings.json
+```
+
+Edit `config/settings.json` and set your target `OrionServer`, `ConnectionMode` (`Auto`, `Local`, or `Remote`), and `CredentialPath`.
+
+### 3. Launch the Web Console
+```powershell
+.\web\Start-SwHubWeb.ps1 -OpenBrowser
+```
+Opens **`http://localhost:8085`**. Press `Ctrl+C` in the terminal (or click **Stop** in the top bar) to shut down cleanly.
+
+### 4. Run Modules via CLI (Example)
+```powershell
+# Safe Dry-Run preview on a single node
+.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%"
+
+# Live Commit
+.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%" -Commit
+```
+
+---
+
+## Adding New Modules (Plugin Contract)
+
+Any `.ps1` file placed inside `modules/<Category>/` with the following header lines in the first 12 lines auto-registers in both the CLI and Web Console:
+
+```powershell
+#HUB_META_NAME: Your Module Display Name
+#HUB_META_CATEGORY: Interfaces
+#HUB_META_VERSION: 1.0.0
+#HUB_META_DESC: Concise summary of what this module does.
+```
+
+---
+
+## Roadmap
+
+### Track A — Web Console & Interactive Workflows
+- [x] **M1 — Hub Shell & Theme:** Zero-dependency PowerShell web server, SolarWinds UI palette, live SWIS connection bar/modal, dynamic module scanner, and log viewer.
+- [ ] **M2 — Interactive Interface Discovery:** Web filter form, sortable Dry-Run preview table, checkbox & `Shift+Click` range selection, and selective **Commit Selected**.
+- [ ] **M3 — Custom Properties (CP) Engine:**
+  - [ ] Pre-run default Node/Interface CP assignment.
+  - [ ] Inline & bulk on-the-fly CP editing directly in the Dry-Run preview table.
+  - [ ] Post-add CP tagging for newly added or existing entities.
+  - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with *"Auto-Matched"* preview badges and manual override.
+- [ ] **M4 — Generic Module Runner & Polish:** Metadata-driven auto-forms for any dropped-in module, log downloads, and optional dark mode toggle.
+
+### Track B — Core PowerShell Module Expansion
+- [ ] Nodes management (add, remove, edit, unmanage/remanage, bulk CP updates).
+- [ ] Interfaces & Volumes management.
+- [ ] Alerts & Reports helpers.
+
+### Track C — Legacy Script Modernization & Hub Unification
+- [ ] Audit and convert older scripts dropped into `legacy_inbox/` into standard `#HUB_META_*` modules.
+- [ ] Integrate `Orion-Views-Manager` (Export/Import) as a `modules/Views/` plugin.
+- [ ] Exportable read-only Orion-native JS widgets (`/Orion/Services/Information.asmx/QueryWithParameters`) for embedding directly inside SolarWinds dashboards.

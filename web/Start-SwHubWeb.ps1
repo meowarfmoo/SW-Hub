@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (Track A - Milestone 1).
+# Zero-dependency PowerShell HTTP server for SW-Hub (Track A - Milestone 2).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -48,7 +48,7 @@ $script:MimeTypes = @{
 }
 #endregion 01. PARAMETERS & BOOTSTRAP
 
-#region 02. HTTP & DATA HELPERS
+#region 02. HTTP & SWIS CONNECTION HELPERS
 function Send-JsonResponse {
     param(
         [Parameter(Mandatory)] $Response,
@@ -99,6 +99,41 @@ function Read-JsonBody {
     }
 }
 
+function Get-SwHubActiveSwis {
+    # Single connection builder shared by /api/connection/test and all module endpoints.
+    $targetServer = $script:Session.OrionServer
+    $targetMode   = $script:Session.ConnectionMode
+    $isOrionBox   = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
+    $effective    = if ($targetMode -eq "Auto") { if ($isOrionBox) { "Local" } else { "Remote" } } else { $targetMode }
+
+    if ($targetServer -eq $script:HubConfig.OrionServer -or $effective -eq "Local") {
+        $connArgs = @{
+            ConfigPath     = $ConfigPath
+            Mode           = $targetMode
+            NonInteractive = $true
+        }
+        if ($script:Session.Credential) { $connArgs.Credential = $script:Session.Credential }
+        $swis = Connect-SwHub @connArgs
+    } else {
+        Import-Module SwisPowerShell -ErrorAction Stop
+        $cred = $script:Session.Credential
+        if (-not $cred -and (Test-Path $script:HubConfig.CredentialPath)) {
+            $cred = Import-Clixml -Path $script:HubConfig.CredentialPath
+        }
+        if (-not $cred) {
+            throw "No vaulted or session credentials available for '$targetServer'. Enter credentials in the Connection modal."
+        }
+        $swis = Connect-Swis -Hostname $targetServer -Credential $cred
+    }
+
+    return [PSCustomObject]@{
+        Swis          = $swis
+        TargetServer  = $targetServer
+        TargetMode    = $targetMode
+        EffectiveMode = $effective
+    }
+}
+
 function Get-SwHubModules {
     # Reusing the exact #HUB_META_* contract from Start-SwHub.ps1 so CLI and Web never drift.
     $found = [System.Collections.Generic.List[object]]::new()
@@ -114,14 +149,14 @@ function Get-SwHubModules {
 
             $relPath   = $_.FullName.Substring($HubRoot.Length + 1).Replace('\', '/')
             $found.Add([PSCustomObject]@{
-                id          = ($_.BaseName -replace '[^A-Za-z0-9_-]', '-').ToLowerInvariant()
-                name        = $nameMatch.Matches.Groups[1].Value.Trim()
-                category    = if ($catMatch)  { $catMatch.Matches.Groups[1].Value.Trim() }  else { $_.Directory.Name }
-                version     = if ($verMatch)  { $verMatch.Matches.Groups[1].Value.Trim() }  else { "1.0" }
-                description = if ($descMatch) { $descMatch.Matches.Groups[1].Value.Trim() } else { "" }
-                fileName    = $_.Name
-                relativePath= $relPath
-                lastWrite   = $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
+                id           = ($_.BaseName -replace '[^A-Za-z0-9_-]', '-').ToLowerInvariant()
+                name         = $nameMatch.Matches.Groups[1].Value.Trim()
+                category     = if ($catMatch)  { $catMatch.Matches.Groups[1].Value.Trim() }  else { $_.Directory.Name }
+                version      = if ($verMatch)  { $verMatch.Matches.Groups[1].Value.Trim() }  else { "1.0" }
+                description  = if ($descMatch) { $descMatch.Matches.Groups[1].Value.Trim() } else { "" }
+                fileName     = $_.Name
+                relativePath = $relPath
+                lastWrite    = $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
             })
         }
     }
@@ -135,9 +170,9 @@ function Get-SwHubLogList {
         Select-Object -First 40 |
         ForEach-Object {
             [PSCustomObject]@{
-                name      = $_.Name
-                sizeKB    = [math]::Round($_.Length / 1KB, 2)
-                modified  = $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
+                name     = $_.Name
+                sizeKB   = [math]::Round($_.Length / 1KB, 2)
+                modified = $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
             }
         }
     return @($items)
@@ -146,7 +181,6 @@ function Get-SwHubLogList {
 function Invoke-SwHubConnectionTest {
     param($Body)
 
-    # Apply any overrides passed from the "Switch Server / Test" modal
     if ($Body) {
         if ($Body.server -and -not [string]::IsNullOrWhiteSpace($Body.server)) {
             $script:Session.OrionServer = $Body.server.Trim()
@@ -160,76 +194,137 @@ function Invoke-SwHubConnectionTest {
         }
     }
 
-    $targetServer = $script:Session.OrionServer
-    $targetMode   = $script:Session.ConnectionMode
-    $isOrionBox   = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
-    $effective    = if ($targetMode -eq "Auto") { if ($isOrionBox) { "Local" } else { "Remote" } } else { $targetMode }
-
     try {
-        # If targeting the configured default server, go straight through SwHub.Core.psm1.
-        # If testing an alternate server on the fly, reuse our vaulted or session creds without rewriting settings.json.
-        if ($targetServer -eq $script:HubConfig.OrionServer -or $effective -eq "Local") {
-            $connArgs = @{
-                ConfigPath     = $ConfigPath
-                Mode           = $targetMode
-                NonInteractive = $true
-            }
-            if ($script:Session.Credential) { $connArgs.Credential = $script:Session.Credential }
-            $swis = Connect-SwHub @connArgs
-        } else {
-            Import-Module SwisPowerShell -ErrorAction Stop
-            $cred = $script:Session.Credential
-            if (-not $cred -and (Test-Path $script:HubConfig.CredentialPath)) {
-                $cred = Import-Clixml -Path $script:HubConfig.CredentialPath
-            }
-            if (-not $cred) {
-                throw "No vaulted or session credentials available for '$targetServer'. Enter credentials in the Connection modal."
-            }
-            $swis = Connect-Swis -Hostname $targetServer -Credential $cred
-        }
-
-        # Smoke test + quick KPI pulse from Orion
-        $webSrv    = Get-SwisData $swis "SELECT TOP 1 ServerName FROM Orion.Websites"
-        $nodeCount = Get-SwisData $swis "SELECT COUNT(NodeID) AS Cnt FROM Orion.Nodes"
-        $ifCount   = Get-SwisData $swis "SELECT COUNT(InterfaceID) AS Cnt FROM Orion.NPM.Interfaces"
+        $conn      = Get-SwHubActiveSwis
+        $webSrv    = Get-SwisData $conn.Swis "SELECT TOP 1 ServerName FROM Orion.Websites"
+        $nodeCount = Get-SwisData $conn.Swis "SELECT COUNT(NodeID) AS Cnt FROM Orion.Nodes"
+        $ifCount   = Get-SwisData $conn.Swis "SELECT COUNT(InterfaceID) AS Cnt FROM Orion.NPM.Interfaces"
 
         $script:Session.LastStatus  = "Connected"
         $script:Session.LastChecked = (Get-Date).ToString("HH:mm:ss")
 
-        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level SUCCESS -Message "Connected to $targetServer ($effective) -> Orion Web: $webSrv | Nodes: $nodeCount | Interfaces: $ifCount"
+        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level SUCCESS -Message "Connected to $($conn.TargetServer) ($($conn.EffectiveMode)) -> Orion Web: $webSrv | Nodes: $nodeCount | Interfaces: $ifCount"
 
         return @{
             ok             = $true
-            server         = if ($effective -eq "Local") { "localhost ($targetServer)" } else { $targetServer }
-            rawServer      = $targetServer
-            configuredMode = $targetMode
-            effectiveMode  = $effective
+            server         = if ($conn.EffectiveMode -eq "Local") { "localhost ($($conn.TargetServer))" } else { $conn.TargetServer }
+            rawServer      = $conn.TargetServer
+            configuredMode = $conn.TargetMode
+            effectiveMode  = $conn.EffectiveMode
             orionWebServer = [string]$webSrv
             nodeCount      = [int]$nodeCount
             interfaceCount = [int]$ifCount
             testedAt       = $script:Session.LastChecked
-            message        = "Connected to $targetServer via $effective mode."
+            message        = "Connected to $($conn.TargetServer) via $($conn.EffectiveMode) mode."
         }
     } catch {
         $script:Session.LastStatus  = "Disconnected"
         $script:Session.LastChecked = (Get-Date).ToString("HH:mm:ss")
         $errMsg = $_.Exception.Message
-        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level ERROR -Message "Connection test failed for $targetServer ($effective): $errMsg"
+        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level ERROR -Message "Connection test failed for $($script:Session.OrionServer): $errMsg"
 
         return @{
             ok             = $false
-            server         = $targetServer
-            rawServer      = $targetServer
-            configuredMode = $targetMode
-            effectiveMode  = $effective
+            server         = $script:Session.OrionServer
+            rawServer      = $script:Session.OrionServer
+            configuredMode = $script:Session.ConnectionMode
+            effectiveMode  = $script:Session.ConnectionMode
             testedAt       = $script:Session.LastChecked
             error          = $errMsg
         }
     }
 }
-#endregion 02. HTTP & DATA HELPERS
+#endregion 02. HTTP & SWIS CONNECTION HELPERS
 
-#region 03. API ROUTE DISPATCHER
+#region 03. MODULE RUNNERS (MILESTONE 2: INTERFACE DISCOVERY)
+function Invoke-DiscoverInterfacesScan {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Interfaces\Discover-UpInterfaces.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $captionLike  = if ($Body -and $Body.captionLike)  { $Body.captionLike.Trim() }  else { "" }
+    $vendor       = if ($Body -and $Body.vendor)       { $Body.vendor.Trim() }       else { "" }
+    $modelLike    = if ($Body -and $Body.modelLike)    { $Body.modelLike.Trim() }    else { "" }
+    $firmwareLike = if ($Body -and $Body.firmwareLike) { $Body.firmwareLike.Trim() } else { "" }
+
+    # Safety guardrail: prevent accidental blind SNMP discovery against the entire Orion database.
+    if (-not ($captionLike -or $vendor -or $modelLike -or $firmwareLike)) {
+        return @{ ok = $false; error = "Provide at least one filter (Node Caption, Vendor, Model, or Firmware) before scanning so we don't SNMP-flood the whole network." }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $invokeArgs = @{
+        SwisConnection = $conn.Swis
+        PassThru       = $true
+    }
+    if ($captionLike)  { $invokeArgs.CaptionLike  = $captionLike }
+    if ($vendor)       { $invokeArgs.Vendor       = $vendor }
+    if ($modelLike)    { $invokeArgs.ModelLike    = $modelLike }
+    if ($firmwareLike) { $invokeArgs.FirmwareLike = $firmwareLike }
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok        = $true
+        server    = $conn.TargetServer
+        mode      = $res.Mode
+        nodeCount = [int]$res.NodeCount
+        count     = [int]$res.Count
+        elapsedMs = [int]$sw.ElapsedMilliseconds
+        results   = @($res.Results)
+    }
+}
+
+function Invoke-DiscoverInterfacesCommit {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Interfaces\Discover-UpInterfaces.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $selected = if ($Body -and $Body.selected) { @($Body.selected) } else { @() }
+    if ($selected.Count -eq 0) {
+        return @{ ok = $false; error = "No interfaces selected for commit." }
+    }
+
+    # Extract distinct NodeIDs and strict "NodeID:ifIndex" allowlist keys.
+    $nodeIds  = @($selected | ForEach-Object { [int]$_.nodeId } | Select-Object -Unique)
+    $onlyKeys = @($selected | ForEach-Object { "$($_.nodeId):$($_.ifIndex)" } | Select-Object -Unique)
+
+    $conn = Get-SwHubActiveSwis
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath `
+        -SwisConnection $conn.Swis `
+        -NodeIds $nodeIds `
+        -OnlyKeys $onlyKeys `
+        -Commit `
+        -PassThru
+    $sw.Stop()
+
+    $rows        = @($res.Results)
+    $addedCount  = @($rows | Where-Object { $_.Status -eq "ADDED" }).Count
+    $failedCount = @($rows | Where-Object { $_.Status -eq "FAILED" }).Count
+
+    return @{
+        ok          = $true
+        server      = $conn.TargetServer
+        mode        = "COMMIT"
+        requested   = $onlyKeys.Count
+        addedCount  = $addedCount
+        failedCount = $failedCount
+        elapsedMs   = [int]$sw.ElapsedMilliseconds
+        results     = $rows
+    }
+}
+#endregion 03. MODULE RUNNERS (MILESTONE 2: INTERFACE DISCOVERY)
+
+#region 04. API ROUTE DISPATCHER
 function Invoke-RequestRouter {
     param([Parameter(Mandatory)] $Context)
 
@@ -255,35 +350,44 @@ function Invoke-RequestRouter {
         # API: Health & Config Snapshot
         if ($method -eq "GET" -and $path -eq "/api/health") {
             Send-JsonResponse -Response $res -Payload @{
-                ok              = $true
-                hubRoot         = $HubRoot
-                orionServer     = $script:Session.OrionServer
-                connectionMode  = $script:Session.ConnectionMode
-                hasVaultedCred  = (Test-Path $script:HubConfig.CredentialPath)
-                hasSessionCred  = ($null -ne $script:Session.Credential)
-                lastStatus      = $script:Session.LastStatus
-                lastChecked     = $script:Session.LastChecked
-                serverTime      = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+                ok             = $true
+                hubRoot        = $HubRoot
+                orionServer    = $script:Session.OrionServer
+                connectionMode = $script:Session.ConnectionMode
+                hasVaultedCred = (Test-Path $script:HubConfig.CredentialPath)
+                hasSessionCred = ($null -ne $script:Session.Credential)
+                lastStatus     = $script:Session.LastStatus
+                lastChecked    = $script:Session.LastChecked
+                serverTime     = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
             }
             return
         }
 
         # API: Test / Switch Orion Connection
         if ($method -eq "POST" -and $path -eq "/api/connection/test") {
-            $body   = Read-JsonBody -Request $req
-            $result = Invoke-SwHubConnectionTest -Body $body
-            Send-JsonResponse -Response $res -Payload $result
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-SwHubConnectionTest -Body $body)
             return
         }
 
         # API: Dynamic Module Scanner
         if ($method -eq "GET" -and $path -eq "/api/modules") {
             $mods = @(Get-SwHubModules)
-            Send-JsonResponse -Response $res -Payload @{
-                ok      = $true
-                count   = $mods.Count
-                modules = $mods
-            }
+            Send-JsonResponse -Response $res -Payload @{ ok = $true; count = $mods.Count; modules = $mods }
+            return
+        }
+
+        # API: Interface Discovery — Dry-Run Scan
+        if ($method -eq "POST" -and $path -eq "/api/modules/discover-interfaces/scan") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-DiscoverInterfacesScan -Body $body)
+            return
+        }
+
+        # API: Interface Discovery — Selective Live Commit
+        if ($method -eq "POST" -and $path -eq "/api/modules/discover-interfaces/commit") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-DiscoverInterfacesCommit -Body $body)
             return
         }
 
@@ -298,20 +402,12 @@ function Invoke-RequestRouter {
                     return
                 }
                 $lines = @(Get-Content -Path $logPath -Tail 400)
-                Send-JsonResponse -Response $res -Payload @{
-                    ok       = $true
-                    fileName = $safeLog
-                    lines    = $lines
-                }
+                Send-JsonResponse -Response $res -Payload @{ ok = $true; fileName = $safeLog; lines = $lines }
                 return
             }
 
             $logs = @(Get-SwHubLogList)
-            Send-JsonResponse -Response $res -Payload @{
-                ok    = $true
-                count = $logs.Count
-                logs  = $logs
-            }
+            Send-JsonResponse -Response $res -Payload @{ ok = $true; count = $logs.Count; logs = $logs }
             return
         }
 
@@ -328,9 +424,9 @@ function Invoke-RequestRouter {
         Send-JsonResponse -Response $res -StatusCode 500 -Payload @{ ok = $false; error = $_.Exception.Message }
     }
 }
-#endregion 03. API ROUTE DISPATCHER
+#endregion 04. API ROUTE DISPATCHER
 
-#region 04. HTTP LISTENER LOOP & GRACEFUL SHUTDOWN
+#region 05. HTTP LISTENER LOOP & GRACEFUL SHUTDOWN
 $prefix   = "http://${BindHost}:${Port}/"
 $listener = [System.Net.HttpListener]::new()
 $listener.Prefixes.Add($prefix)
@@ -339,7 +435,7 @@ try {
     $listener.Start()
     Write-Host ""
     Write-Host "==============================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.1 - M1)" -ForegroundColor Yellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.2 - M2)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray
@@ -349,7 +445,6 @@ try {
     if ($OpenBrowser) { Start-Process $prefix }
 
     while ($listener.IsListening -and -not $script:Session.ShutdownFlag) {
-        # Async wait with 250ms pulse so Ctrl+C breaks out immediately instead of hanging.
         $asyncTask = $listener.GetContextAsync()
         while (-not $asyncTask.AsyncWaitHandle.WaitOne(250)) {
             if ($script:Session.ShutdownFlag) { break }
@@ -363,4 +458,4 @@ try {
     $listener.Close()
     Write-Host "`nSW-Hub Web Console stopped cleanly." -ForegroundColor Yellow
 }
-#endregion 04. HTTP LISTENER LOOP & GRACEFUL SHUTDOWN
+#endregion 05. HTTP LISTENER LOOP & GRACEFUL SHUTDOWN

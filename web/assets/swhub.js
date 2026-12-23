@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Shall we play a game?" — Frontend controller for SW-Hub (Track A - M1).
+// "Shall we play a game?" — Frontend controller for SW-Hub (Track A - M2).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -28,6 +28,12 @@ const SwHubState = {
   activeModule: null
 };
 
+function asArray(val) {
+  if (Array.isArray(val)) return val;
+  if (val === null || val === undefined) return [];
+  return [val];
+}
+
 function escHtml(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -41,7 +47,7 @@ function nowStamp() {
 }
 // #endregion 02. STATE & UTILITIES
 
-// #region 03. UI CONTROLLER
+// #region 03. CORE HUB UI CONTROLLER
 const SwHubUI = {
   log(message, level = 'info') {
     const out = document.getElementById('console-output');
@@ -89,6 +95,11 @@ const SwHubUI = {
     document.getElementById('mod-stage-version').textContent = `v${mod.version}`;
     document.getElementById('mod-stage-path').textContent = mod.relativePath;
     document.getElementById('mod-stage-file').textContent = mod.fileName;
+
+    // Route to custom interactive stage if built; otherwise fall back to generic stage.
+    const isDiscoverIf = (mod.id === 'discover-upinterfaces');
+    document.getElementById('stage-discover-interfaces').classList.toggle('hidden', !isDiscoverIf);
+    document.getElementById('stage-generic').classList.toggle('hidden', isDiscoverIf);
 
     document.querySelectorAll('.sw-view').forEach(v => v.classList.remove('active'));
     document.getElementById('view-module').classList.add('active');
@@ -194,7 +205,7 @@ const SwHubUI = {
     const data = await SwHubApi.getJson('/api/modules');
     if (!data.ok) return;
 
-    SwHubState.modules = Array.isArray(data.modules) ? data.modules : (data.modules ? [data.modules] : []);
+    SwHubState.modules = asArray(data.modules);
     document.getElementById('sidebar-mod-count').textContent = SwHubState.modules.length;
     document.getElementById('kpi-modules').textContent = SwHubState.modules.length;
 
@@ -207,7 +218,6 @@ const SwHubUI = {
       return;
     }
 
-    // Group by category for the sidebar
     const grouped = {};
     SwHubState.modules.forEach(m => {
       grouped[m.category] = grouped[m.category] || [];
@@ -243,7 +253,7 @@ const SwHubUI = {
     const data = await SwHubApi.getJson('/api/logs');
     if (!data.ok) return;
 
-    SwHubState.logs = Array.isArray(data.logs) ? data.logs : (data.logs ? [data.logs] : []);
+    SwHubState.logs = asArray(data.logs);
     document.getElementById('sidebar-log-count').textContent = SwHubState.logs.length;
 
     const listEl = document.getElementById('log-file-list');
@@ -273,7 +283,7 @@ const SwHubUI = {
       return;
     }
 
-    const lines = Array.isArray(data.lines) ? data.lines : (data.lines ? [data.lines] : []);
+    const lines = asArray(data.lines);
     pre.innerHTML = lines.map(line => {
       const safe = escHtml(line);
       if (line.includes('[SUCCESS]')) return `<span class="log-line-success">${safe}</span>`;
@@ -300,12 +310,293 @@ const SwHubUI = {
     }
   }
 };
-// #endregion 03. UI CONTROLLER
+// #endregion 03. CORE HUB UI CONTROLLER
 
-// #region 04. BOOTSTRAP
+// #region 04. MODULE CONTROLLER — INTERFACE DISCOVERY (M2)
+const DiscoverUI = {
+  rows: [],
+  visibleRows: [],
+  selectedKeys: new Set(),
+  lastClickedIdx: null,
+  sortField: 'Node',
+  sortAsc: true,
+
+  clearFilters() {
+    ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware', 'disc-table-filter'].forEach(id => {
+      document.getElementById(id).value = '';
+    });
+    this.rows = [];
+    this.selectedKeys.clear();
+    this.lastClickedIdx = null;
+    document.getElementById('disc-scan-meta').innerHTML = 'Enter at least one filter (use <code>%</code> as wildcard) and click Run Dry-Run Discovery.';
+    this.renderTable();
+  },
+
+  async runScan() {
+    const payload = {
+      captionLike:  document.getElementById('disc-caption').value.trim(),
+      vendor:       document.getElementById('disc-vendor').value.trim(),
+      modelLike:    document.getElementById('disc-model').value.trim(),
+      firmwareLike: document.getElementById('disc-firmware').value.trim()
+    };
+
+    const btn  = document.getElementById('btn-disc-scan');
+    const meta = document.getElementById('disc-scan-meta');
+    btn.disabled = true;
+    btn.textContent = 'Scanning Orion...';
+    meta.textContent = 'Running SNMP discovery via Orion (Dry-Run)...';
+    SwHubUI.log(`Running Dry-Run interface discovery (${JSON.stringify(payload)})...`);
+
+    try {
+      const data = await SwHubApi.postJson('/api/modules/discover-interfaces/scan', payload);
+      if (!data.ok) {
+        meta.textContent = `Scan error: ${data.error}`;
+        SwHubUI.log(`Discovery scan failed: ${data.error}`, 'err');
+        return;
+      }
+
+      this.rows = asArray(data.results);
+      this.selectedKeys.clear();
+      this.lastClickedIdx = null;
+
+      meta.textContent = `Scanned ${data.nodeCount} node(s) on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s — found ${this.rows.length} new Up/Up interface(s) with descriptions.`;
+      SwHubUI.log(`Dry-Run complete: ${this.rows.length} interface(s) across ${data.nodeCount} node(s).`, 'ok');
+      this.renderTable();
+      SwHubUI.loadLogs();
+    } catch (err) {
+      meta.textContent = `Network error: ${err.message}`;
+      SwHubUI.log(`Discovery request failed: ${err.message}`, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Run Dry-Run Discovery';
+    }
+  },
+
+  sortBy(field) {
+    if (this.sortField === field) {
+      this.sortAsc = !this.sortAsc;
+    } else {
+      this.sortField = field;
+      this.sortAsc = true;
+    }
+    this.renderTable();
+  },
+
+  getFilteredAndSorted() {
+    const q = (document.getElementById('disc-table-filter').value || '').trim().toLowerCase();
+    let list = this.rows.filter(r => {
+      if (!q) return true;
+      return (
+        String(r.Node || '').toLowerCase().includes(q) ||
+        String(r.IPAddress || '').toLowerCase().includes(q) ||
+        String(r.Vendor || '').toLowerCase().includes(q) ||
+        String(r.Caption || '').toLowerCase().includes(q) ||
+        String(r.ifIndex || '').includes(q) ||
+        String(r.Status || '').toLowerCase().includes(q)
+      );
+    });
+
+    const f = this.sortField;
+    const dir = this.sortAsc ? 1 : -1;
+    list.sort((a, b) => {
+      const av = a[f] ?? '';
+      const bv = b[f] ?? '';
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+    return list;
+  },
+
+  renderTable() {
+    this.visibleRows = this.getFilteredAndSorted();
+    const tbody = document.getElementById('disc-tbody');
+
+    // Update sort indicators on headers
+    document.querySelectorAll('#disc-table th.sortable').forEach(th => {
+      th.classList.remove('sort-asc', 'sort-desc');
+      if (th.dataset.sort === this.sortField) {
+        th.classList.add(this.sortAsc ? 'sort-asc' : 'sort-desc');
+      }
+    });
+
+    document.getElementById('disc-count-badge').textContent = `${this.visibleRows.length} / ${this.rows.length} shown`;
+    this.updateSelectionBadges();
+
+    if (this.visibleRows.length === 0) {
+      const msg = this.rows.length === 0
+        ? 'No unmonitored Up/Up interfaces with descriptions found.'
+        : 'No rows match the current table filter.';
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">${msg}</td></tr>`;
+      document.getElementById('disc-master-check').checked = false;
+      return;
+    }
+
+    tbody.innerHTML = '';
+    let selectableVisible = 0;
+    let selectedVisible = 0;
+
+    this.visibleRows.forEach((r, idx) => {
+      const isAdded = (r.Status === 'ADDED');
+      const isSel   = !isAdded && this.selectedKeys.has(r.Key);
+      if (!isAdded) {
+        selectableVisible++;
+        if (isSel) selectedVisible++;
+      }
+
+      const tr = document.createElement('tr');
+      if (isAdded) tr.classList.add('row-added');
+      else if (r.Status === 'FAILED') tr.classList.add('row-failed');
+      else if (isSel) tr.classList.add('row-selected');
+
+      const pillClass = isAdded ? 'pill-added' : (r.Status === 'FAILED' ? 'pill-failed' : 'pill-dry');
+      const statusTitle = r.Message ? ` title="${escHtml(r.Message)}"` : '';
+
+      tr.innerHTML = `
+        <td class="col-check">
+          <input type="checkbox" class="row-check" ${isSel ? 'checked' : ''} ${isAdded ? 'disabled' : ''} />
+        </td>
+        <td><span class="sw-pill ${pillClass}"${statusTitle}>${escHtml(r.Status || 'DRY-RUN')}</span></td>
+        <td><strong>${escHtml(r.Node)}</strong></td>
+        <td class="mono-cell">${escHtml(r.IPAddress)}</td>
+        <td>${escHtml(r.Vendor)}</td>
+        <td class="mono-cell">${escHtml(r.ifIndex)}</td>
+        <td class="caption-cell">${escHtml(r.Caption)}</td>
+        <td><span class="sw-pill pill-up">Up / Up</span></td>
+      `;
+
+      if (!isAdded) {
+        tr.addEventListener('click', (e) => this.handleRowClick(e, idx));
+      }
+      tbody.appendChild(tr);
+    });
+
+    document.getElementById('disc-master-check').checked = (selectableVisible > 0 && selectedVisible === selectableVisible);
+  },
+
+  handleRowClick(e, idx) {
+    const row = this.visibleRows[idx];
+    if (!row || row.Status === 'ADDED') return;
+
+    const isCheckbox = (e.target.type === 'checkbox');
+    const targetState = isCheckbox ? e.target.checked : !this.selectedKeys.has(row.Key);
+
+    if (e.shiftKey && this.lastClickedIdx !== null) {
+      const start = Math.min(this.lastClickedIdx, idx);
+      const end   = Math.max(this.lastClickedIdx, idx);
+      for (let i = start; i <= end; i++) {
+        const r = this.visibleRows[i];
+        if (r && r.Status !== 'ADDED') {
+          if (targetState) this.selectedKeys.add(r.Key);
+          else this.selectedKeys.delete(r.Key);
+        }
+      }
+    } else {
+      if (targetState) this.selectedKeys.add(row.Key);
+      else this.selectedKeys.delete(row.Key);
+    }
+
+    this.lastClickedIdx = idx;
+    this.renderTable();
+  },
+
+  selectAllVisible() {
+    this.visibleRows.forEach(r => {
+      if (r.Status !== 'ADDED') this.selectedKeys.add(r.Key);
+    });
+    this.renderTable();
+  },
+
+  deselectAllVisible() {
+    this.visibleRows.forEach(r => this.selectedKeys.delete(r.Key));
+    this.renderTable();
+  },
+
+  toggleMasterCheck(el) {
+    if (el.checked) this.selectAllVisible();
+    else this.deselectAllVisible();
+  },
+
+  updateSelectionBadges() {
+    const count = this.selectedKeys.size;
+    document.getElementById('disc-selected-badge').textContent = `${count} selected`;
+    const btn = document.getElementById('btn-disc-commit');
+    btn.disabled = (count === 0);
+    btn.textContent = `Commit Selected (${count})`;
+  },
+
+  async commitSelected() {
+    const selectedRows = this.rows.filter(r => this.selectedKeys.has(r.Key) && r.Status !== 'ADDED');
+    if (selectedRows.length === 0) return;
+
+    const targetServer = document.getElementById('conn-server').textContent || 'Orion';
+    const nodeTotal = new Set(selectedRows.map(r => r.NodeID)).size;
+
+    const ok = confirm(
+      `COMMIT ${selectedRows.length} interface(s) across ${nodeTotal} node(s) to "${targetServer}"?\n\n` +
+      `Orion will add these interfaces with default pollers.`
+    );
+    if (!ok) return;
+
+    const btn  = document.getElementById('btn-disc-commit');
+    const meta = document.getElementById('disc-scan-meta');
+    btn.disabled = true;
+    btn.textContent = 'Committing...';
+    SwHubUI.log(`Committing ${selectedRows.length} selected interface(s) to ${targetServer}...`, 'warn');
+
+    try {
+      const payload = {
+        selected: selectedRows.map(r => ({
+          nodeId: r.NodeID,
+          ifIndex: r.ifIndex,
+          node: r.Node,
+          caption: r.Caption
+        }))
+      };
+
+      const data = await SwHubApi.postJson('/api/modules/discover-interfaces/commit', payload);
+      if (!data.ok) {
+        SwHubUI.log(`Commit failed: ${data.error}`, 'err');
+        alert(`Commit failed: ${data.error}`);
+        return;
+      }
+
+      // Merge per-row commit results back into our in-memory table rows
+      const resultByKey = new Map(asArray(data.results).map(r => [r.Key, r]));
+      this.rows.forEach(r => {
+        if (resultByKey.has(r.Key)) {
+          const updated = resultByKey.get(r.Key);
+          r.Status  = updated.Status;
+          r.Message = updated.Message;
+          if (r.Status === 'ADDED') this.selectedKeys.delete(r.Key);
+        }
+      });
+
+      meta.textContent = `Commit finished on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s — Added: ${data.addedCount}, Failed: ${data.failedCount}.`;
+      SwHubUI.log(`Commit complete: ${data.addedCount} added, ${data.failedCount} failed.`, data.failedCount > 0 ? 'warn' : 'ok');
+
+      this.renderTable();
+      SwHubUI.loadLogs();
+      SwHubUI.testConnection(); // Refresh Overview KPI interface count
+    } catch (err) {
+      SwHubUI.log(`Commit network error: ${err.message}`, 'err');
+    } finally {
+      this.updateSelectionBadges();
+    }
+  }
+};
+// #endregion 04. MODULE CONTROLLER — INTERFACE DISCOVERY (M2)
+
+// #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {
-  SwHubUI.log('Initializing SW-Hub Web Console (M1)...');
+  SwHubUI.log('Initializing SW-Hub Web Console (M2)...');
+
+  // Press Enter inside any Discovery filter box to trigger Dry-Run Scan
+  ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') DiscoverUI.runScan(); });
+  });
+
   await SwHubUI.refreshAll();
   await SwHubUI.testConnection();
 });
-// #endregion 04. BOOTSTRAP
+// #endregion 05. BOOTSTRAP & KEYBOARD SHORTCUTS

@@ -56,14 +56,14 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="meta-line"><span>Track A:</span> <strong>M1 Shell</strong></div>
+        <div class="meta-line"><span>Track A:</span> <strong>M2 Interactive</strong></div>
         <div class="meta-line" id="sidebar-root-path" title="Hub root directory">C:\Dev\SW-Hub</div>
       </div>
     </aside>
 
     <!-- Primary Content Area -->
     <main class="sw-main">
-      <!-- VIEW A: HUB OVERVIEW -->
+      <!-- #region 02A. VIEW: HUB OVERVIEW -->
       <section id="view-overview" class="sw-view active">
         <div class="view-header">
           <div>
@@ -75,7 +75,6 @@
           </div>
         </div>
 
-        <!-- Compact Orion KPI Strip -->
         <div class="kpi-strip">
           <div class="kpi-card">
             <div class="kpi-label">Target Orion Server</div>
@@ -104,7 +103,6 @@
           </div>
         </div>
 
-        <!-- Auto-Discovered Module Cards -->
         <div class="sw-panel">
           <div class="panel-header">
             <h2>Registered Hub Modules</h2>
@@ -117,8 +115,9 @@
           </div>
         </div>
       </section>
+      <!-- #endregion 02A. VIEW: HUB OVERVIEW -->
 
-      <!-- VIEW B: MODULE STAGE -->
+      <!-- #region 02B. VIEW: MODULE STAGE -->
       <section id="view-module" class="sw-view">
         <div class="view-header">
           <div>
@@ -136,26 +135,104 @@
           </div>
         </div>
 
-        <div class="sw-panel">
+        <!-- INTERACTIVE STAGE: DISCOVER-UPINTERFACES -->
+        <div id="stage-discover-interfaces" class="hidden">
+          <!-- Filter Bar -->
+          <div class="sw-panel">
+            <div class="panel-header">
+              <h2>1. Target Nodes &amp; Dry-Run Discovery</h2>
+              <span class="sw-tag sw-tag-warn">HOLODECK SAFETY: DRY-RUN FIRST</span>
+            </div>
+            <div class="panel-body">
+              <div class="filter-grid">
+                <div class="form-row">
+                  <label for="disc-caption">Node Caption (SWQL LIKE)</label>
+                  <input type="text" id="disc-caption" placeholder="e.g. %r1-r1% or %core%" />
+                </div>
+                <div class="form-row">
+                  <label for="disc-vendor">Vendor (Exact)</label>
+                  <input type="text" id="disc-vendor" placeholder="e.g. Cisco or Juniper Networks, Inc." />
+                </div>
+                <div class="form-row">
+                  <label for="disc-model">Model / MachineType (LIKE)</label>
+                  <input type="text" id="disc-model" placeholder="e.g. %ASR9000% or %MX%" />
+                </div>
+                <div class="form-row">
+                  <label for="disc-firmware">Firmware / IOS (LIKE)</label>
+                  <input type="text" id="disc-firmware" placeholder="e.g. %17.9%" />
+                </div>
+              </div>
+
+              <div class="filter-actions">
+                <button class="sw-btn sw-btn-primary" id="btn-disc-scan" onclick="DiscoverUI.runScan()">Run Dry-Run Discovery</button>
+                <button class="sw-btn sw-btn-secondary" onclick="DiscoverUI.clearFilters()">Clear</button>
+                <span class="scan-status-text" id="disc-scan-meta">Enter at least one filter (use <code>%</code> as wildcard) and click Run Dry-Run Discovery.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Results & Selective Commit Table -->
+          <div class="sw-panel">
+            <div class="panel-header">
+              <div class="panel-header-left">
+                <h2>2. Discovered Up/Up Interfaces</h2>
+                <span class="sw-tag sw-tag-neutral" id="disc-count-badge">0 found</span>
+                <span class="sw-tag sw-tag-blue" id="disc-selected-badge">0 selected</span>
+              </div>
+              <div class="panel-header-right">
+                <button class="sw-btn sw-btn-commit" id="btn-disc-commit" onclick="DiscoverUI.commitSelected()" disabled>Commit Selected (0)</button>
+              </div>
+            </div>
+
+            <div class="table-toolbar">
+              <input type="text" id="disc-table-filter" class="toolbar-search" placeholder="Filter preview results by Node, IP, Caption, Description, or ifIndex..." oninput="DiscoverUI.renderTable()" />
+              <button class="sw-btn sw-btn-secondary" onclick="DiscoverUI.selectAllVisible()">Select All Visible</button>
+              <button class="sw-btn sw-btn-secondary" onclick="DiscoverUI.deselectAllVisible()">Deselect Visible</button>
+              <span class="toolbar-tip">Tip: Click any row &bull; <strong>Shift+Click</strong> selects a range &bull; Click headers to sort</span>
+            </div>
+
+            <div class="table-wrap">
+              <table class="sw-table" id="disc-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input type="checkbox" id="disc-master-check" onclick="DiscoverUI.toggleMasterCheck(this)" /></th>
+                    <th class="sortable" data-sort="Status" onclick="DiscoverUI.sortBy('Status')">Status</th>
+                    <th class="sortable" data-sort="Node" onclick="DiscoverUI.sortBy('Node')">Node</th>
+                    <th class="sortable" data-sort="IPAddress" onclick="DiscoverUI.sortBy('IPAddress')">IP Address</th>
+                    <th class="sortable" data-sort="Vendor" onclick="DiscoverUI.sortBy('Vendor')">Vendor</th>
+                    <th class="sortable" data-sort="ifIndex" onclick="DiscoverUI.sortBy('ifIndex')">ifIndex</th>
+                    <th class="sortable" data-sort="Caption" onclick="DiscoverUI.sortBy('Caption')">Interface Caption / Description</th>
+                    <th>Admin / Oper</th>
+                  </tr>
+                </thead>
+                <tbody id="disc-tbody">
+                  <tr><td colspan="8" class="empty-state">No scan run yet. Target one or more nodes above to preview unmonitored Up/Up interfaces.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- GENERIC PLACEHOLDER STAGE (FOR FUTURE MODULES) -->
+        <div id="stage-generic" class="sw-panel hidden">
           <div class="panel-header">
-            <h2>Interactive Module Stage</h2>
-            <span class="sw-tag sw-tag-warn">DRY-RUN DEFAULT</span>
+            <h2>Generic Module Stage</h2>
+            <span class="sw-tag sw-tag-warn">M4 AUTO-FORM PENDING</span>
           </div>
           <div class="panel-body">
             <div class="stage-callout">
-              <h3>Milestone 1 Verification Complete for This Module</h3>
+              <h3>Module Registered Successfully</h3>
               <p>
-                <strong>SW-Hub</strong> successfully discovered and registered <code id="mod-stage-file">script.ps1</code> dynamically from disk.
-                In <strong>Milestone 2</strong>, this stage becomes the live interactive runner with node filters, sortable Dry-Run preview table,
-                checkbox / Shift+Click selection, and selective <strong>Commit</strong>.
-                In <strong>Milestone 3</strong>, the Custom Properties (CP) manual &amp; auto-rule drawer hooks directly into the same table.
+                <strong>SW-Hub</strong> discovered <code id="mod-stage-file">script.ps1</code> dynamically from disk.
+                In <strong>Milestone 4</strong>, generic dropped-in modules will auto-render input forms directly from their PowerShell parameter block.
               </p>
             </div>
           </div>
         </div>
       </section>
+      <!-- #endregion 02B. VIEW: MODULE STAGE -->
 
-      <!-- VIEW C: LOG VIEWER -->
+      <!-- #region 02C. VIEW: LOG VIEWER -->
       <section id="view-logs" class="sw-view">
         <div class="view-header">
           <div>
@@ -186,6 +263,7 @@
           </div>
         </div>
       </section>
+      <!-- #endregion 02C. VIEW: LOG VIEWER -->
     </main>
   </div>
   <!-- #endregion 02. MAIN SHELL (SIDEBAR + WORKSPACE) -->

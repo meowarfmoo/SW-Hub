@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SW-Hub // SolarWinds Command Center</title>
+  <link rel="stylesheet" href="/assets/swhub.css" />
+</head>
+<body>
+  <!-- #region 01. TOP SOLARWINDS-STYLE NAVIGATION BAR -->
+  <header class="sw-topbar">
+    <div class="sw-brand" onclick="SwHubUI.showView('overview')" title="Return to Hub Overview">
+      <span class="sw-brand-mark">SW</span>
+      <span class="sw-brand-title">SW-HUB</span>
+      <span class="sw-brand-sub">Command Center</span>
+    </div>
+
+    <div class="sw-topbar-right">
+      <div class="sw-conn-pill" id="conn-pill" onclick="SwHubUI.openConnModal()" title="Click to test or switch target Orion server">
+        <span class="status-dot dot-warn" id="conn-dot"></span>
+        <span class="conn-server" id="conn-server">Loading...</span>
+        <span class="conn-mode" id="conn-mode">AUTO</span>
+      </div>
+
+      <button class="sw-btn sw-btn-ghost" onclick="SwHubUI.testConnection()" title="Re-test SWIS connection">Test SWIS</button>
+      <button class="sw-btn sw-btn-ghost" onclick="SwHubUI.refreshAll()" title="Rescan modules & logs">Rescan</button>
+      <button class="sw-btn sw-btn-ghost" onclick="SwHubUI.toggleConsole()" id="btn-toggle-console">Console</button>
+      <button class="sw-btn sw-btn-danger-ghost" onclick="SwHubUI.shutdownServer()" title="Stop local SW-Hub web server">Stop</button>
+    </div>
+  </header>
+  <!-- #endregion 01. TOP SOLARWINDS-STYLE NAVIGATION BAR -->
+
+  <!-- #region 02. MAIN SHELL (SIDEBAR + WORKSPACE) -->
+  <div class="sw-shell">
+    <!-- Left Module Navigation -->
+    <aside class="sw-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-heading">Navigation</div>
+        <button class="nav-item active" data-view="overview" onclick="SwHubUI.showView('overview')">
+          <span class="nav-label">Hub Overview</span>
+        </button>
+        <button class="nav-item" data-view="logs" onclick="SwHubUI.showView('logs')">
+          <span class="nav-label">Execution Logs</span>
+          <span class="nav-badge" id="sidebar-log-count">0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-heading">
+          <span>Modules</span>
+          <span class="nav-badge" id="sidebar-mod-count">0</span>
+        </div>
+        <div id="sidebar-modules">
+          <div class="sidebar-empty">Scanning modules/...</div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="meta-line"><span>Track A:</span> <strong>M1 Shell</strong></div>
+        <div class="meta-line" id="sidebar-root-path" title="Hub root directory">C:\Dev\SW-Hub</div>
+      </div>
+    </aside>
+
+    <!-- Primary Content Area -->
+    <main class="sw-main">
+      <!-- VIEW A: HUB OVERVIEW -->
+      <section id="view-overview" class="sw-view active">
+        <div class="view-header">
+          <div>
+            <h1>SW-Hub Overview</h1>
+            <div class="view-subtitle">Modular, upgrade-proof SolarWinds Platform management console.</div>
+          </div>
+          <div class="view-actions">
+            <button class="sw-btn sw-btn-primary" onclick="SwHubUI.openConnModal()">Switch Server / Mode</button>
+          </div>
+        </div>
+
+        <!-- Compact Orion KPI Strip -->
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label">Target Orion Server</div>
+            <div class="kpi-value" id="kpi-server">--</div>
+            <div class="kpi-foot" id="kpi-web-server">Waiting on SWIS check...</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Connection Mode</div>
+            <div class="kpi-value" id="kpi-mode">--</div>
+            <div class="kpi-foot" id="kpi-cred-status">Checking credential vault...</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Monitored Nodes</div>
+            <div class="kpi-value" id="kpi-nodes">--</div>
+            <div class="kpi-foot">Live from Orion.Nodes</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Monitored Interfaces</div>
+            <div class="kpi-value" id="kpi-interfaces">--</div>
+            <div class="kpi-foot">Live from Orion.NPM.Interfaces</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Registered Modules</div>
+            <div class="kpi-value" id="kpi-modules">0</div>
+            <div class="kpi-foot">Auto-scanned from modules/</div>
+          </div>
+        </div>
+
+        <!-- Auto-Discovered Module Cards -->
+        <div class="sw-panel">
+          <div class="panel-header">
+            <h2>Registered Hub Modules</h2>
+            <span class="panel-hint">Drop any <code>.ps1</code> with <code>#HUB_META_NAME:</code> into <code>modules/</code> and click Rescan.</span>
+          </div>
+          <div class="panel-body">
+            <div id="module-card-grid" class="module-grid">
+              <div class="empty-state">Scanning modules/...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW B: MODULE STAGE -->
+      <section id="view-module" class="sw-view">
+        <div class="view-header">
+          <div>
+            <div class="breadcrumb">
+              <a href="#" onclick="SwHubUI.showView('overview');return false;">Hub Overview</a>
+              <span>/</span>
+              <span id="mod-stage-cat">Category</span>
+            </div>
+            <h1 id="mod-stage-title">Module Name</h1>
+            <div class="view-subtitle" id="mod-stage-desc">Module description</div>
+          </div>
+          <div class="view-actions">
+            <span class="sw-tag sw-tag-blue" id="mod-stage-version">v1.0</span>
+            <span class="sw-tag sw-tag-neutral" id="mod-stage-path">modules/...</span>
+          </div>
+        </div>
+
+        <div class="sw-panel">
+          <div class="panel-header">
+            <h2>Interactive Module Stage</h2>
+            <span class="sw-tag sw-tag-warn">DRY-RUN DEFAULT</span>
+          </div>
+          <div class="panel-body">
+            <div class="stage-callout">
+              <h3>Milestone 1 Verification Complete for This Module</h3>
+              <p>
+                <strong>SW-Hub</strong> successfully discovered and registered <code id="mod-stage-file">script.ps1</code> dynamically from disk.
+                In <strong>Milestone 2</strong>, this stage becomes the live interactive runner with node filters, sortable Dry-Run preview table,
+                checkbox / Shift+Click selection, and selective <strong>Commit</strong>.
+                In <strong>Milestone 3</strong>, the Custom Properties (CP) manual &amp; auto-rule drawer hooks directly into the same table.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW C: LOG VIEWER -->
+      <section id="view-logs" class="sw-view">
+        <div class="view-header">
+          <div>
+            <h1>Execution Logs</h1>
+            <div class="view-subtitle">Live view of transcripts and module logs stored in <code>logs/</code>.</div>
+          </div>
+          <div class="view-actions">
+            <button class="sw-btn sw-btn-secondary" onclick="SwHubUI.loadLogs()">Refresh Logs</button>
+          </div>
+        </div>
+
+        <div class="log-split">
+          <div class="sw-panel log-list-panel">
+            <div class="panel-header"><h2>Recent Log Files</h2></div>
+            <div class="panel-body tight" id="log-file-list">
+              <div class="empty-state">No log files found.</div>
+            </div>
+          </div>
+
+          <div class="sw-panel log-viewer-panel">
+            <div class="panel-header">
+              <h2 id="log-viewer-title">Select a log file</h2>
+              <span class="panel-hint" id="log-viewer-meta">Last 400 lines</span>
+            </div>
+            <div class="panel-body tight">
+              <pre class="log-pre" id="log-viewer-content">Select a log file on the left to inspect its output.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <!-- #endregion 02. MAIN SHELL (SIDEBAR + WORKSPACE) -->
+
+  <!-- #region 03. COLLAPSIBLE BOTTOM CONSOLE DRAWER -->
+  <section class="sw-console-drawer collapsed" id="console-drawer">
+    <div class="console-bar" onclick="SwHubUI.toggleConsole()">
+      <div class="console-bar-left">
+        <span class="console-title">Activity Console</span>
+        <span class="console-last" id="console-last-msg">Ready.</span>
+      </div>
+      <div class="console-bar-right">
+        <button class="sw-btn-mini" onclick="event.stopPropagation(); SwHubUI.clearConsole()">Clear</button>
+        <span class="console-chevron" id="console-chevron">&#9650;</span>
+      </div>
+    </div>
+    <div class="console-body" id="console-output"></div>
+  </section>
+  <!-- #endregion 03. COLLAPSIBLE BOTTOM CONSOLE DRAWER -->
+
+  <!-- #region 04. CONNECTION / SWITCH SERVER MODAL -->
+  <div class="modal-backdrop hidden" id="conn-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Orion Server &amp; Connection Mode</h3>
+        <button class="modal-close" onclick="SwHubUI.closeConnModal()">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label for="input-server">Orion Server Hostname / FQDN</label>
+          <input type="text" id="input-server" placeholder="oriondev" />
+        </div>
+
+        <div class="form-row">
+          <label for="input-mode">Connection Mode</label>
+          <select id="input-mode">
+            <option value="Auto">Auto (Detect Local Orion vs. Remote Laptop)</option>
+            <option value="Remote">Remote (Credential / DPAPI Vault)</option>
+            <option value="Local">Local (On-Server Trusted Auth)</option>
+          </select>
+        </div>
+
+        <div class="form-divider">Optional Session Credentials (RAM Only — Leave Blank to Use Vault)</div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="input-user">Username (Optional)</label>
+            <input type="text" id="input-user" placeholder="DOMAIN\user or Orion user" autocomplete="off" />
+          </div>
+          <div class="form-row">
+            <label for="input-pass">Password (Optional)</label>
+            <input type="password" id="input-pass" placeholder="Stored in RAM only" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="modal-feedback hidden" id="modal-feedback"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="sw-btn sw-btn-secondary" onclick="SwHubUI.closeConnModal()">Cancel</button>
+        <button class="sw-btn sw-btn-primary" onclick="SwHubUI.submitConnModal()">Apply &amp; Test Connection</button>
+      </div>
+    </div>
+  </div>
+  <!-- #endregion 04. CONNECTION / SWITCH SERVER MODAL -->
+
+  <script src="/assets/swhub.js"></script>
+</body>
+</html>

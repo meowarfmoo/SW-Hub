@@ -18,9 +18,9 @@ An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** bu
 
 | Component | Version / State | Notes |
 | :--- | :--- | :--- |
-| **Core Engine (`core/SwHub.Core.psm1`)** | **Live** | Shared SWIS auth (`Auto`/`Local`/`Remote`), DPAPI vault, Boolean/range SWQL filter parser (`AND`/`OR`/`NOT`, `^`/`$`, `[0-9]`), Up-only node targeting, live Vendor/MachineType lookups, entity-scoped live CP schema/value readers, and daily logging. |
+| **Core Engine (`core/SwHub.Core.psm1`)** | **Live** | Shared SWIS auth (`Auto`/`Local`/`Remote`), DPAPI vault, Boolean/range SWQL filter parser (`AND`/`OR`/`NOT`, `^`/`$`, `[0-9]`), Up-only node targeting (`Status = 1`), live Vendor/MachineType lookups, entity-scoped live CP schema/value readers, and daily logging. |
 | **CLI Launcher (`Start-SwHub.ps1`)** | **Live** | Dynamic `#HUB_META_*` module scanner for `modules/`. |
-| **Up/Up Interface Discovery (`modules/Interfaces/Discover-UpInterfaces.ps1`)** | **v1.2.1 (Live Verified)** | Skips Down/Unmanaged nodes automatically, filters strictly for unmonitored Up/Up interfaces with real descriptions, and supports selective Web UI commits (`-NodeIds`, `-OnlyKeys`, `-SwisConnection`, `-PassThru`). |
+| **Up/Up Interface Discovery (`modules/Interfaces/Discover-UpInterfaces.ps1`)** | **v1.2.1 (Live Verified)** | Skips Down/Unmanaged nodes automatically, null-guards empty SNMP responses, filters strictly for unmonitored Up/Up interfaces with real descriptions, and supports selective Web UI commits (`-NodeIds`, `-OnlyKeys`, `-SwisConnection`, `-PassThru`). |
 | **Interface & CP Explorer (`modules/Interfaces/Search-Interfaces.ps1`)** | **v1.0.1 (Live Verified)** | Read-only monitored interface search with live `InterfacesCustomProperties` schema discovery, live value autocomplete, stacked CP filter chips, and dynamic CP columns. |
 | **Web Console (`web/Start-SwHubWeb.ps1`)** | **Track A - M3A Complete** | Zero-dependency PowerShell HTTP server (`localhost:8085`), SolarWinds UI palette, live SWIS connection bar & KPI pulse, RAM-only server switcher, dynamic module sidebar, interactive Discovery & CP Search stages, and color-coded log viewer. |
 
@@ -80,9 +80,12 @@ SW-Hub/
 * `SwisPowerShell` module installed (`Install-Module SwisPowerShell`)
 
 ### 2. One-Time Local Configuration
+`config/settings.json` is intentionally git-ignored so each machine can target its own environment (`oriondev`, `orionprod`, or `Local` on-server) without Git conflicts.
+
 ```powershell
 Copy-Item .\config\settings.example.json .\config\settings.json
 ```
+
 Edit `config/settings.json` and set your target `OrionServer`, `ConnectionMode` (`Auto`, `Local`, or `Remote`), and `CredentialPath`.
 
 ### 3. Launch the Web Console
@@ -90,6 +93,30 @@ Edit `config/settings.json` and set your target `OrionServer`, `ConnectionMode` 
 .\web\Start-SwHubWeb.ps1 -OpenBrowser
 ```
 Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `Ctrl+C` in the terminal (or click **Stop** in the top-right nav bar) to shut down cleanly.
+
+### 4. Run Modules via CLI (Example)
+```powershell
+# Safe Dry-Run preview (default - makes zero changes)
+.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "node-11[0-9]"
+
+# Live Commit (adds matching Up/Up interfaces with default pollers)
+.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%" -Commit
+```
+
+---
+
+## Adding New Modules (Plugin Contract)
+
+Any `.ps1` file placed inside `modules/<Category>/` with these metadata headers in the **first 12 lines** auto-registers in both the CLI launcher and Web Console:
+
+```powershell
+#HUB_META_NAME: Your Module Display Name
+#HUB_META_CATEGORY: Interfaces
+#HUB_META_VERSION: 1.0.0
+#HUB_META_DESC: Concise summary of what this module does.
+```
+
+See [`modules/README.md`](modules/README.md) for the full coding standards (shared `SwHub.Core.psm1`, Dry-Run default, `-SwisConnection`, and `-PassThru`).
 
 ---
 
@@ -99,36 +126,33 @@ Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `C
 - [x] **M1 - Hub Shell & Theme:** Zero-dependency PowerShell web server, SolarWinds UI palette, live SWIS connection bar/modal, dynamic module scanner, and color-coded log viewer.
 - [x] **M2 - Interactive Interface Discovery:** Web filter form, sortable/filterable Dry-Run preview table, full-row click & `Shift+Click` range selection, and selective **Commit Selected**.
 - [x] **M3A - Dynamic Custom Properties (Read Layer & Filters):** Entity-scoped live CP schema/value readers, Boolean/range SWQL filter parser (`AND`/`OR`/`NOT`, `^`/`$`, `[0-9]`), live Vendor/MachineType dropdowns, and read-only Interface & CP Explorer (`Search-Interfaces.ps1`).
-- [ ] **M3B - Custom Properties (Cross-Module Filters, Writes & Auto-Rules):**
-  - [ ] Reuse Node/Interface CP filters inside `Discover-UpInterfaces.ps1` and future modules.
-  - [ ] Pre-run defaults, inline/bulk preview editing, and post-add CP tagging.
-  - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with preview badges and manual override.
-- [ ] **M4 - Generic Module Runner & Polish:** Metadata-driven auto-forms for dropped-in modules, log downloads, and optional dark mode toggle.
-
 - [ ] **Discovery QoL & Scale Upgrades:**
   - [ ] Block browser autofill on Vendor/MachineType lookup inputs (plus Vendor -> MachineType cascading).
   - [ ] Pre-scan node count & preview list before launching SNMP discovery.
   - [ ] User-defined batching/chunking for large node groups (process in smaller chunks without losing place).
-  - [ ] Live running progress log & progress bar during both Discovery and Commit.
-- [ ] **Multi-Server & Telemetry:**
-  - [ ] One-click 2-server toggle (Dev/Prod) in the top nav bar with per-server vaulted/cached credentials.
-  - [ ] Persistent JSONL telemetry ledger in `logs/` for continuity across server restarts.
-  - [ ] Hub Overview KPI squares (server start time, live uptime, signed-in user(s), work counts & timings per user/module) + exportable activity report.
-  - [ ] **Metric-Driven Interface Cleanup (`modules/Interfaces/Remove-Interfaces.ps1`):** Dry-run preview and selective deletion of monitored interfaces based on status duration, zero-traffic windows, blank descriptions, or Node/Interface CPs, with automatic pre-delete CSV/JSON audit snapshots.
+  - [ ] Live running progress log & progress bar during both Discovery and Commit (with Pause/Stop control).
   - [ ] Alt Run toggle (`-IncludeNoDescription`) to optionally bypass the interface description requirement during Discovery and selective Commit (off by default, virtual sub-layers still excluded).
-
-  - [ ] **Interface Search Graphing (`Search-Interfaces`):**
+- [ ] **Multi-Server & Telemetry:**
+  - [ ] One-click 2-server toggle (Dev/Prod) in the top nav bar with per-server vaulted/cached credentials (no re-login on swap) and clear Prod visual banner.
+  - [ ] Persistent JSONL telemetry ledger in `logs/` (`telemetry_YYYY-MM.jsonl`) for continuity across server restarts.
+  - [ ] Hub Overview KPI squares (server start time, live uptime, signed-in user(s), work counts & timings per user/module) + exportable activity report.
+- [ ] **Interface Search Graphing (`Search-Interfaces`):**
   - [ ] Inline row-expand graphs (Bandwidth, Utilization %, Errors, Discards, Packets, CRC/Late Collisions) adjusted to each interface's `StatCollection` polling cycle.
   - [ ] Default 3-day window with on-the-fly timeframe switcher (`1h` to `30d` / custom).
   - [ ] Checkbox + `Shift+Click` selection to launch a multi-interface Graph Grid for side-by-side comparison.
-  - [ ] **Exports & Internal SMTP Delivery:**
+- [ ] **Exports & Internal SMTP Delivery:**
   - [ ] One-click CSV/JSON export for module tables and PNG/self-contained HTML export for Interface Search graphs.
   - [ ] Shared `Send-SwHubMail` helper and `settings.json` SMTP relay config (server, port, saved recipient groups) to email tables, graph snapshots, or activity reports directly from the Web Console.
+- [ ] **M3B - Custom Properties (Cross-Module Filters, Writes & Auto-Rules):**
+  - [ ] Reuse Node/Interface CP filters inside `Discover-UpInterfaces.ps1` (plus explicit "Up Nodes Only" badge) and future modules.
+  - [ ] Pre-run defaults, inline/bulk preview editing, post-add CP tagging, and support for adding new CP values.
+  - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with "Auto-Matched" preview badges and manual override.
+- [ ] **M4 - Generic Module Runner & Polish:** Metadata-driven auto-forms for dropped-in modules, log downloads, and optional dark mode toggle.
 
 ### Track B - Core PowerShell Module Expansion
+- [ ] **Metric-Driven Interface Cleanup (`modules/Interfaces/Remove-Interfaces.ps1`):** Dry-run preview and selective deletion of monitored interfaces based on status duration, zero-traffic windows, blank descriptions, or Node/Interface CPs, with automatic pre-delete CSV/JSON audit snapshots.
 - [ ] Nodes management (add, remove, edit, unmanage/remanage, Node CP filtering/editing).
-- [ ] Interfaces & Volumes management.
-- [ ] Alerts & Reports helpers.
+- [ ] Volumes, Alerts & Reports helpers.
 
 ### Track C - Legacy Script Modernization & Hub Unification
 - [ ] Audit and convert older scripts dropped into `legacy_inbox/` into standard `#HUB_META_*` modules.

@@ -117,6 +117,14 @@ Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `C
   - [ ] **Metric-Driven Interface Cleanup (`modules/Interfaces/Remove-Interfaces.ps1`):** Dry-run preview and selective deletion of monitored interfaces based on status duration, zero-traffic windows, blank descriptions, or Node/Interface CPs, with automatic pre-delete CSV/JSON audit snapshots.
   - [ ] Alt Run toggle (`-IncludeNoDescription`) to optionally bypass the interface description requirement during Discovery and selective Commit (off by default, virtual sub-layers still excluded).
 
+  - [ ] **Interface Search Graphing (`Search-Interfaces`):**
+  - [ ] Inline row-expand graphs (Bandwidth, Utilization %, Errors, Discards, Packets, CRC/Late Collisions) adjusted to each interface's `StatCollection` polling cycle.
+  - [ ] Default 3-day window with on-the-fly timeframe switcher (`1h` to `30d` / custom).
+  - [ ] Checkbox + `Shift+Click` selection to launch a multi-interface Graph Grid for side-by-side comparison.
+  - [ ] **Exports & Internal SMTP Delivery:**
+  - [ ] One-click CSV/JSON export for module tables and PNG/self-contained HTML export for Interface Search graphs.
+  - [ ] Shared `Send-SwHubMail` helper and `settings.json` SMTP relay config (server, port, saved recipient groups) to email tables, graph snapshots, or activity reports directly from the Web Console.
+
 ### Track B - Core PowerShell Module Expansion
 - [ ] Nodes management (add, remove, edit, unmanage/remanage, Node CP filtering/editing).
 - [ ] Interfaces & Volumes management.

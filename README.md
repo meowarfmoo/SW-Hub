@@ -104,6 +104,7 @@ Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `C
   - [ ] Pre-run defaults, inline/bulk preview editing, and post-add CP tagging.
   - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with preview badges and manual override.
 - [ ] **M4 - Generic Module Runner & Polish:** Metadata-driven auto-forms for dropped-in modules, log downloads, and optional dark mode toggle.
+
 - [ ] **Discovery QoL & Scale Upgrades:**
   - [ ] Block browser autofill on Vendor/MachineType lookup inputs (plus Vendor -> MachineType cascading).
   - [ ] Pre-scan node count & preview list before launching SNMP discovery.
@@ -114,7 +115,8 @@ Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `C
   - [ ] Persistent JSONL telemetry ledger in `logs/` for continuity across server restarts.
   - [ ] Hub Overview KPI squares (server start time, live uptime, signed-in user(s), work counts & timings per user/module) + exportable activity report.
   - [ ] **Metric-Driven Interface Cleanup (`modules/Interfaces/Remove-Interfaces.ps1`):** Dry-run preview and selective deletion of monitored interfaces based on status duration, zero-traffic windows, blank descriptions, or Node/Interface CPs, with automatic pre-delete CSV/JSON audit snapshots.
-  
+  - [ ] Alt Run toggle (`-IncludeNoDescription`) to optionally bypass the interface description requirement during Discovery and selective Commit (off by default, virtual sub-layers still excluded).
+
 ### Track B - Core PowerShell Module Expansion
 - [ ] Nodes management (add, remove, edit, unmanage/remanage, Node CP filtering/editing).
 - [ ] Interfaces & Volumes management.

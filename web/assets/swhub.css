@@ -671,3 +671,122 @@ code {
 .pill-failed { background: #fdeeee; color: #9c2b27; border: 1px solid #f2bebb; }
 .pill-up     { background: #eaf7ee; color: #1d6f33; border: 1px solid #c3e6cb; }
 /* #endregion 09. INTERACTIVE MODULE TABLES & DISCOVERY STAGE */
+
+/* #region 10. CUSTOM PROPERTY FILTER BUILDER & CHIPS (M3A) */
+.cp-builder-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: #f8fafc;
+  border: 1px solid var(--sw-border);
+  border-left: 3px solid var(--sw-orange);
+  border-radius: 3px;
+}
+
+.cp-builder-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--sw-nav-bg);
+  margin-bottom: 7px;
+}
+
+.cp-builder-row {
+  display: grid;
+  grid-template-columns: minmax(190px, 1.1fr) 150px minmax(200px, 1.4fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.cp-builder-row select, .cp-builder-row input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--sw-border);
+  border-radius: 3px;
+  font-size: 12.5px;
+  background: #fff;
+}
+
+.cp-field-hint {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--sw-muted);
+}
+
+.cp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #e3f2fa;
+  border: 1px solid #9ccce6;
+  color: #0b4a6f;
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-family: var(--sw-mono);
+}
+
+.cp-chip button {
+  background: none;
+  border: none;
+  color: #0b4a6f;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.cp-chip button:hover { color: var(--sw-down); }
+
+.cp-col-picker {
+  margin: 10px 0 6px;
+  border: 1px solid var(--sw-border);
+  border-radius: 3px;
+  background: #fff;
+  padding: 6px 10px;
+}
+
+.cp-col-picker summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sw-blue);
+  user-select: none;
+}
+
+.cp-col-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+
+.cp-col-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 5px 10px;
+  max-height: 165px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.cp-col-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-family: var(--sw-mono);
+  cursor: pointer;
+}
+.cp-col-item input { accent-color: var(--sw-blue); }
+
+.cp-cell { font-family: var(--sw-mono); font-size: 12px; color: #1d3b53; }
+.cp-cell-empty { color: #b0bac5; }
+.pill-down { background: #fdeeee; color: #9c2b27; border: 1px solid #f2bebb; }
+/* #endregion 10. CUSTOM PROPERTY FILTER BUILDER & CHIPS (M3A) */

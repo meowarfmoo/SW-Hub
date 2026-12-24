@@ -1,6 +1,6 @@
 # SW-Hub - Modular SolarWinds Management Console
 
-An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** built on PowerShell, SWQL/SWIS, and a zero-dependency local Web Console styled to match the SolarWinds interface-without Orion's wasted whitespace or touching IIS.
+An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** built on PowerShell, SWQL/SWIS, and a zero-dependency local Web Console styled to match the SolarWinds interface without Orion's wasted whitespace or touching IIS.
 
 ---
 
@@ -9,7 +9,7 @@ An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** bu
 * **Upgrade-Proof & Self-Contained:** Runs locally from `C:\Dev\SW-Hub` (laptop, jump box, or directly on an Orion server) with zero edits to SolarWinds web/IIS directories.
 * **Dry-Run First, Commit Second:** Write-capable modules default to safe preview mode so changes are inspected, filtered, and selectively checked before anything touches Orion.
 * **Plugin-Driven Architecture:** Drop any `.ps1` script with `#HUB_META_*` headers into `modules/<Category>/` and both the CLI launcher and Web Console register it automatically.
-* **Single Core Engine:** All SWIS connections, DPAPI credential handling, node targeting, and logging flow through `core/SwHub.Core.psm1`.
+* **Single Core Engine:** All SWIS connections, DPAPI credential handling, advanced SWQL filter parsing, live Custom Property lookups, and logging flow through `core/SwHub.Core.psm1`.
 * **Local & Remote Aware:** Automatically detects whether it is running on an Orion server (`Local` / Trusted) or remotely (`Remote` / DPAPI vault or RAM-only session credentials).
 
 ---
@@ -18,22 +18,21 @@ An upgrade-proof, plugin-based management hub for the **SolarWinds Platform** bu
 
 | Component | Version / State | Notes |
 | :--- | :--- | :--- |
-| **Core Engine (`core/SwHub.Core.psm1`)** | **Live** | Shared SWIS connection manager (`Auto`/`Local`/`Remote`), DPAPI credential vault, parameterized SWQL node targeting, and structured daily logging. |
+| **Core Engine (`core/SwHub.Core.psm1`)** | **Live** | Shared SWIS auth (`Auto`/`Local`/`Remote`), DPAPI vault, Boolean/range SWQL filter parser (`AND`/`OR`/`NOT`, `^`/`$`, `[0-9]`), Up-only node targeting, live Vendor/MachineType lookups, entity-scoped live CP schema/value readers, and daily logging. |
 | **CLI Launcher (`Start-SwHub.ps1`)** | **Live** | Dynamic `#HUB_META_*` module scanner for `modules/`. |
-| **Up/Up Interface Discovery (`modules/Interfaces/Discover-UpInterfaces.ps1`)** | **v1.2.0 (Live Verified)** | Dry-run & selective live `-Commit` verified on `oriondev` via both CLI and Web UI. Filters strictly for unmonitored Up/Up interfaces with real descriptions (excludes virtual Cisco/MPLS layers and bare port abbreviations). Supports `-NodeIds`, `-OnlyKeys`, `-SwisConnection`, `-AsJson`, and `-PassThru`. |
-| **Web Console (`web/Start-SwHubWeb.ps1`)** | **Track A - M2 Complete** | Zero-dependency PowerShell HTTP server (`localhost:8085`), SolarWinds UI color theme, live SWIS connection bar & KPI pulse, RAM-only server switcher, dynamic module sidebar, interactive Interface Discovery table (sort, filter, `Shift+Click`, selective **Commit**), and color-coded log viewer. |
+| **Up/Up Interface Discovery (`modules/Interfaces/Discover-UpInterfaces.ps1`)** | **v1.2.1 (Live Verified)** | Skips Down/Unmanaged nodes automatically, filters strictly for unmonitored Up/Up interfaces with real descriptions, and supports selective Web UI commits (`-NodeIds`, `-OnlyKeys`, `-SwisConnection`, `-PassThru`). |
+| **Interface & CP Explorer (`modules/Interfaces/Search-Interfaces.ps1`)** | **v1.0.1 (Live Verified)** | Read-only monitored interface search with live `InterfacesCustomProperties` schema discovery, live value autocomplete, stacked CP filter chips, and dynamic CP columns. |
+| **Web Console (`web/Start-SwHubWeb.ps1`)** | **Track A - M3A Complete** | Zero-dependency PowerShell HTTP server (`localhost:8085`), SolarWinds UI palette, live SWIS connection bar & KPI pulse, RAM-only server switcher, dynamic module sidebar, interactive Discovery & CP Search stages, and color-coded log viewer. |
 
 ---
 
 ## Section Documentation (Quick Cheat Sheets)
 
-Each major directory includes its own focused `README.md` covering parameters, rules, and usage:
-
-* **[`/core/README.md`](core/README.md)** - Shared `SwHub.Core.psm1` functions and `Auto` / `Local` / `Remote` auth order.
+* **[`/core/README.md`](core/README.md)** - Shared `SwHub.Core.psm1` functions, filter parser, CP readers, and auth order.
 * **[`/config/README.md`](config/README.md)** - `settings.json` keys, DPAPI vault details, and per-machine setup.
 * **[`/web/README.md`](web/README.md)** - Launching/stopping the Web Console, file map, and active JSON API routes.
 * **[`/modules/README.md`](modules/README.md)** - Plugin auto-registration contract (`#HUB_META_*`) and module coding standards.
-* **[`/modules/Interfaces/README.md`](modules/Interfaces/README.md)** - `Discover-UpInterfaces.ps1` filtering rules, Web UI workflow, and CLI examples.
+* **[`/modules/Interfaces/README.md`](modules/Interfaces/README.md)** - Filter syntax, `Discover-UpInterfaces.ps1` rules, and `Search-Interfaces.ps1` usage.
 
 ---
 
@@ -42,30 +41,31 @@ Each major directory includes its own focused `README.md` covering parameters, r
 ```text
 SW-Hub/
 ├── config/
-│   ├── README.md                   # Config keys & new-machine setup guide
-│   ├── settings.example.json       # Tracked config template (copy to settings.json per machine)
+│   ├── README.md
+│   ├── settings.example.json       # Tracked config template
 │   └── settings.json               # Local machine config (git-ignored)
 ├── core/
-│   ├── README.md                   # Shared engine reference
-│   └── SwHub.Core.psm1             # Shared SWIS, auth, targeting & logging engine
+│   ├── README.md
+│   └── SwHub.Core.psm1             # Shared SWIS, filter parser, CP engine & logging
 ├── modules/
-│   ├── README.md                   # Plugin contract & authoring standards
+│   ├── README.md
 │   ├── Alerts/
 │   ├── Interfaces/
-│   │   ├── README.md               # Interface discovery rules & usage
-│   │   └── Discover-UpInterfaces.ps1
+│   │   ├── README.md
+│   │   ├── Discover-UpInterfaces.ps1
+│   │   └── Search-Interfaces.ps1
 │   ├── Nodes/
 │   ├── Reports/
 │   └── Volumes/
 ├── web/
-│   ├── README.md                   # Web Console launch & API reference
+│   ├── README.md
 │   ├── Start-SwHubWeb.ps1          # Built-in .NET HttpListener web server
 │   ├── index.html                  # Hub shell, Overview, Module stages & Log Viewer
 │   └── assets/
 │       ├── swhub.css               # SolarWinds-themed compact UI
 │       └── swhub.js                # API service layer & interactive UI controllers
 ├── logs/                           # Daily module & web logs (git-ignored)
-├── legacy_inbox/                   # Staging area for older scripts awaiting conversion (git-ignored)
+├── legacy_inbox/                   # Staging area for older scripts (git-ignored)
 ├── Start-SwHub.ps1                 # CLI module launcher
 ├── Create-SwHubFolderStructure.ps1 # Initial directory scaffold script
 └── README.md                       # You are here
@@ -80,43 +80,16 @@ SW-Hub/
 * `SwisPowerShell` module installed (`Install-Module SwisPowerShell`)
 
 ### 2. One-Time Local Configuration
-`config/settings.json` is intentionally git-ignored so each machine can target its own environment (`oriondev`, `orionprod`, or `Local` on-server) without Git conflicts.
-
 ```powershell
 Copy-Item .\config\settings.example.json .\config\settings.json
 ```
-
 Edit `config/settings.json` and set your target `OrionServer`, `ConnectionMode` (`Auto`, `Local`, or `Remote`), and `CredentialPath`.
 
 ### 3. Launch the Web Console
 ```powershell
 .\web\Start-SwHubWeb.ps1 -OpenBrowser
 ```
-Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `Ctrl+C` in the terminal-or click **Stop** in the top-right nav bar-to shut down cleanly.
-
-### 4. Run Modules via CLI (Example)
-```powershell
-# Safe Dry-Run preview on a single node (default - zero changes)
-.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%"
-
-# Live Commit (adds matching Up/Up interfaces with default pollers)
-.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%" -Commit
-```
-
----
-
-## Adding New Modules (Plugin Contract)
-
-Any `.ps1` file placed inside `modules/<Category>/` with these metadata headers in the **first 12 lines** auto-registers in both the CLI launcher and Web Console:
-
-```powershell
-#HUB_META_NAME: Your Module Display Name
-#HUB_META_CATEGORY: Interfaces
-#HUB_META_VERSION: 1.0.0
-#HUB_META_DESC: Concise summary of what this module does.
-```
-
-See [`modules/README.md`](modules/README.md) for the full coding standards (shared `SwHub.Core.psm1`, Dry-Run default, `-SwisConnection`, and `-PassThru`).
+Opens **`http://localhost:8085`** (pass `-Port <num>` to change ports). Press `Ctrl+C` in the terminal (or click **Stop** in the top-right nav bar) to shut down cleanly.
 
 ---
 
@@ -125,15 +98,15 @@ See [`modules/README.md`](modules/README.md) for the full coding standards (shar
 ### Track A - Web Console & Interactive Workflows
 - [x] **M1 - Hub Shell & Theme:** Zero-dependency PowerShell web server, SolarWinds UI palette, live SWIS connection bar/modal, dynamic module scanner, and color-coded log viewer.
 - [x] **M2 - Interactive Interface Discovery:** Web filter form, sortable/filterable Dry-Run preview table, full-row click & `Shift+Click` range selection, and selective **Commit Selected**.
-- [ ] **M3 - Custom Properties (CP) Engine:**
-  - [ ] Pre-run default Node/Interface CP assignment.
-  - [ ] Inline & bulk on-the-fly CP editing directly in the Dry-Run preview table.
-  - [ ] Post-add CP tagging for newly added or existing entities.
-  - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with *"Auto-Matched"* preview badges and manual override.
-- [ ] **M4 - Generic Module Runner & Polish:** Metadata-driven auto-forms for any dropped-in module, log downloads, and optional dark mode toggle.
+- [x] **M3A - Dynamic Custom Properties (Read Layer & Filters):** Entity-scoped live CP schema/value readers, Boolean/range SWQL filter parser (`AND`/`OR`/`NOT`, `^`/`$`, `[0-9]`), live Vendor/MachineType dropdowns, and read-only Interface & CP Explorer (`Search-Interfaces.ps1`).
+- [ ] **M3B - Custom Properties (Cross-Module Filters, Writes & Auto-Rules):**
+  - [ ] Reuse Node/Interface CP filters inside `Discover-UpInterfaces.ps1` and future modules.
+  - [ ] Pre-run defaults, inline/bulk preview editing, and post-add CP tagging.
+  - [ ] Regex/nomenclature auto-assignment rules (`config/cp-rules.json`) with preview badges and manual override.
+- [ ] **M4 - Generic Module Runner & Polish:** Metadata-driven auto-forms for dropped-in modules, log downloads, and optional dark mode toggle.
 
 ### Track B - Core PowerShell Module Expansion
-- [ ] Nodes management (add, remove, edit, unmanage/remanage, bulk CP updates).
+- [ ] Nodes management (add, remove, edit, unmanage/remanage, Node CP filtering/editing).
 - [ ] Interfaces & Volumes management.
 - [ ] Alerts & Reports helpers.
 

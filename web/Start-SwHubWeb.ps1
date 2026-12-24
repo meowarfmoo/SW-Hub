@@ -324,6 +324,90 @@ function Invoke-DiscoverInterfacesCommit {
 }
 #endregion 03. MODULE RUNNERS (MILESTONE 2: INTERFACE DISCOVERY)
 
+#region 03B. CUSTOM PROPERTIES (READ LAYER) & INTERFACE SEARCH (M3A)
+function Invoke-GetCpSchema {
+    param([string]$Entity = "Interfaces")
+
+    if ($Entity -notin @("Interfaces", "Nodes", "Volumes", "Alerts")) {
+        return @{ ok = $false; error = "Unsupported entity '$Entity'." }
+    }
+
+    $conn   = Get-SwHubActiveSwis
+    $fields = @(Get-SwHubCustomProperties -Swis $conn.Swis -Entity $Entity)
+
+    return @{
+        ok     = $true
+        server = $conn.TargetServer
+        entity = $Entity
+        count  = $fields.Count
+        fields = $fields
+    }
+}
+
+function Invoke-GetCpValues {
+    param(
+        [string]$Entity = "Interfaces",
+        [string]$Field
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Field)) {
+        return @{ ok = $false; error = "Missing required query parameter: field" }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $res  = Get-SwHubCustomPropertyValues -Swis $conn.Swis -Entity $Entity -Field $Field.Trim()
+
+    return @{
+        ok                = $true
+        server            = $conn.TargetServer
+        entity            = $res.Entity
+        field             = $res.Field
+        configuredCount   = $res.ConfiguredCount
+        liveDistinctCount = $res.LiveDistinctCount
+        values            = @($res.Values)
+    }
+}
+
+function Invoke-SearchInterfacesQuery {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Interfaces\Search-Interfaces.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $invokeArgs = @{
+        SwisConnection = $conn.Swis
+        PassThru       = $true
+        MaxRows        = if ($Body -and $Body.maxRows) { [int]$Body.maxRows } else { 250 }
+    }
+
+    if ($Body) {
+        if ($Body.nodeCaptionLike)      { $invokeArgs.NodeCaptionLike      = [string]$Body.nodeCaptionLike }
+        if ($Body.interfaceCaptionLike) { $invokeArgs.InterfaceCaptionLike = [string]$Body.interfaceCaptionLike }
+        if ($Body.vendor)               { $invokeArgs.Vendor               = [string]$Body.vendor }
+        if ($Body.statusFilter)         { $invokeArgs.StatusFilter         = [string]$Body.statusFilter }
+        if ($Body.cpFilters)            { $invokeArgs.CpFilters            = @($Body.cpFilters) }
+        if ($Body.includeCpFields)      { $invokeArgs.IncludeCpFields      = @($Body.includeCpFields) }
+    }
+
+    $sw  = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok               = $true
+        server           = $conn.TargetServer
+        count            = [int]$res.Count
+        maxRows          = [int]$res.MaxRows
+        includedCpFields = @($res.IncludedCpFields)
+        elapsedMs        = [int]$sw.ElapsedMilliseconds
+        results          = @($res.Results)
+    }
+}
+#endregion 03B. CUSTOM PROPERTIES (READ LAYER) & INTERFACE SEARCH (M3A)
+
 #region 04. API ROUTE DISPATCHER
 function Invoke-RequestRouter {
     param([Parameter(Mandatory)] $Context)
@@ -391,6 +475,41 @@ function Invoke-RequestRouter {
             return
         }
 
+        # API: Live Node Lookups (Distinct Vendors & MachineTypes for UI dropdowns)
+        if ($method -eq "GET" -and $path -eq "/api/lookups/nodes") {
+            $conn = Get-SwHubActiveSwis
+            $lk   = Get-SwHubNodeLookups -Swis $conn.Swis
+            Send-JsonResponse -Response $res -Payload @{
+                ok           = $true
+                server       = $conn.TargetServer
+                vendors      = @($lk.Vendors)
+                machineTypes = @($lk.MachineTypes)
+            }
+            return
+        }
+        
+        # API: Dynamic Custom Property Schema (Read-Only)
+        if ($method -eq "GET" -and $path -eq "/api/cp/schema") {
+            $entity = if ($req.QueryString["entity"]) { $req.QueryString["entity"] } else { "Interfaces" }
+            Send-JsonResponse -Response $res -Payload (Invoke-GetCpSchema -Entity $entity)
+            return
+        }
+
+        # API: Live Custom Property Values (Configured + Distinct Live)
+        if ($method -eq "GET" -and $path -eq "/api/cp/values") {
+            $entity = if ($req.QueryString["entity"]) { $req.QueryString["entity"] } else { "Interfaces" }
+            $field  = $req.QueryString["field"]
+            Send-JsonResponse -Response $res -Payload (Invoke-GetCpValues -Entity $entity -Field $field)
+            return
+        }
+
+        # API: Monitored Interface Search with Dynamic CP Filters
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/query") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-SearchInterfacesQuery -Body $body)
+            return
+        }
+        
         # API: Log List & Single Log Reader
         if ($method -eq "GET" -and $path -eq "/api/logs") {
             $requestedFile = $req.QueryString["file"]

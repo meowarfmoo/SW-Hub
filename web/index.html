@@ -56,7 +56,7 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="meta-line"><span>Track A:</span> <strong>M2 Interactive</strong></div>
+        <div class="meta-line"><span>Track A:</span> <strong>M3A Interface CPs</strong></div>
         <div class="meta-line" id="sidebar-root-path" title="Hub root directory">C:\Dev\SW-Hub</div>
       </div>
     </aside>
@@ -151,11 +151,11 @@
                 </div>
                 <div class="form-row">
                   <label for="disc-vendor">Vendor (Exact)</label>
-                  <input type="text" id="disc-vendor" placeholder="e.g. Cisco or Juniper Networks, Inc." />
+                  <input type="text" id="disc-vendor" list="hub-vendors-list" placeholder="e.g. Cisco or Juniper Networks, Inc." />
                 </div>
                 <div class="form-row">
                   <label for="disc-model">Model / MachineType (LIKE)</label>
-                  <input type="text" id="disc-model" placeholder="e.g. %ASR9000% or %MX%" />
+                  <input type="text" id="disc-model" list="hub-machinetypes-list" placeholder="e.g. %ASR9000% or %MX%" />
                 </div>
                 <div class="form-row">
                   <label for="disc-firmware">Firmware / IOS (LIKE)</label>
@@ -213,6 +213,122 @@
           </div>
         </div>
 
+        <!-- INTERACTIVE STAGE: SEARCH-INTERFACES (M3A: READ-ONLY INTERFACE CP FILTERS) -->
+        <div id="stage-search-interfaces" class="hidden">
+          <!-- Standard + Dynamic CP Filters -->
+          <div class="sw-panel">
+            <div class="panel-header">
+              <div class="panel-header-left">
+                <h2>1. Monitored Interface &amp; Custom Property Filters</h2>
+                <span class="sw-tag sw-tag-blue" id="ifsearch-schema-badge">0 Interface CPs loaded</span>
+              </div>
+              <div class="panel-header-right">
+                <button class="sw-btn sw-btn-secondary" onclick="IfSearchUI.loadSchema(true)" title="Re-query Orion.CustomProperty for newly added CPs or values">Refresh CP Schema</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="filter-grid">
+                <div class="form-row">
+                  <label for="ifs-node">Node Caption (LIKE)</label>
+                  <input type="text" id="ifs-node" placeholder="e.g. %node-01% OR node-11[0-9] (AND / OR / NOT, ^start, end$)" />
+                </div>
+                <div class="form-row">
+                  <label for="ifs-caption">Interface Caption / Alias (LIKE)</label>
+                  <input type="text" id="ifs-caption" placeholder="e.g. %att-% or %agg-1[0-9] (AND / OR / NOT, ^start, end$)" />
+                </div>
+                <div class="form-row">
+                  <label for="ifs-vendor">Vendor (Exact)</label>
+                  <input type="text" id="ifs-vendor" list="hub-vendors-list" placeholder="e.g. Cisco" />
+                </div>
+                <div class="form-row">
+                  <label for="ifs-status">Interface Status</label>
+                  <select id="ifs-status">
+                    <option value="">All Statuses</option>
+                    <option value="Up">Up Only</option>
+                    <option value="Down">Down Only</option>
+                    <option value="Unmanaged">Unmanaged Only</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="ifs-max">Max Rows</label>
+                  <select id="ifs-max">
+                    <option value="100">100</option>
+                    <option value="250" selected>250</option>
+                    <option value="500">500</option>
+                    <option value="1000">1000</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Dynamic CP Filter Builder -->
+              <div class="cp-builder-box">
+                <div class="cp-builder-title">Interface Custom Property Filter Builder (Live from Orion.CustomProperty)</div>
+                <div class="cp-builder-row">
+                  <select id="ifs-cp-field" onchange="IfSearchUI.onCpFieldChange()">
+                    <option value="">-- Select Interface CP --</option>
+                  </select>
+                  <select id="ifs-cp-op" onchange="IfSearchUI.onCpOpChange()">
+                    <option value="LIKE">Contains / LIKE</option>
+                    <option value="EQ">Equals</option>
+                    <option value="BLANK">Is Blank / Null</option>
+                    <option value="NOT_BLANK">Is Not Blank</option>
+                  </select>
+                  <input type="text" id="ifs-cp-val" list="ifs-cp-datalist" placeholder="Type or pick a live CP value..." />
+                  <datalist id="ifs-cp-datalist"></datalist>
+                  <button class="sw-btn sw-btn-secondary" onclick="IfSearchUI.addCpFilter()">+ Add CP Filter</button>
+                </div>
+                <div class="cp-field-hint" id="ifs-cp-hint">Select an Interface Custom Property to see its data type and live value suggestions.</div>
+                <div class="cp-chips" id="ifs-cp-chips"></div>
+              </div>
+
+              <!-- Dynamic CP Columns Picker -->
+              <details class="cp-col-picker">
+                <summary>Choose Visible Interface CP Columns (<span id="ifs-col-count">0</span> selected)</summary>
+                <div class="cp-col-toolbar">
+                  <button class="sw-btn-mini" onclick="IfSearchUI.selectAllCpCols()">All</button>
+                  <button class="sw-btn-mini" onclick="IfSearchUI.clearCpCols()">None</button>
+                  <span class="panel-hint">Filtered CPs are always included automatically.</span>
+                </div>
+                <div class="cp-col-grid" id="ifs-cp-col-grid"></div>
+              </details>
+
+              <div class="filter-actions">
+                <button class="sw-btn sw-btn-primary" id="btn-ifs-search" onclick="IfSearchUI.runSearch()">Search Interfaces</button>
+                <button class="sw-btn sw-btn-secondary" onclick="IfSearchUI.clearAll()">Clear Filters</button>
+                <span class="scan-status-text" id="ifs-status-meta">Ready. Add standard or Interface CP filters and click Search Interfaces.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Monitored Interface Results Table -->
+          <div class="sw-panel">
+            <div class="panel-header">
+              <div class="panel-header-left">
+                <h2>2. Matching Monitored Interfaces</h2>
+                <span class="sw-tag sw-tag-neutral" id="ifs-count-badge">0 shown</span>
+              </div>
+              <div class="panel-header-right">
+                <span class="sw-tag sw-tag-blue">READ-ONLY MODE</span>
+              </div>
+            </div>
+
+            <div class="table-toolbar">
+              <input type="text" id="ifs-table-filter" class="toolbar-search" placeholder="Instant filter across all returned columns and CP values..." oninput="IfSearchUI.renderTable()" />
+              <span class="toolbar-tip">Tip: Click any column header to sort</span>
+            </div>
+
+            <div class="table-wrap">
+              <table class="sw-table" id="ifs-table">
+                <thead id="ifs-thead"></thead>
+                <tbody id="ifs-tbody">
+                  <tr><td class="empty-state">Run a search above to inspect monitored interfaces and their live Custom Properties.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        
         <!-- GENERIC PLACEHOLDER STAGE (FOR FUTURE MODULES) -->
         <div id="stage-generic" class="sw-panel hidden">
           <div class="panel-header">
@@ -328,6 +444,9 @@
     </div>
   </div>
   <!-- #endregion 04. CONNECTION / SWITCH SERVER MODAL -->
+
+  <datalist id="hub-vendors-list"></datalist>
+  <datalist id="hub-machinetypes-list"></datalist>
 
   <script src="/assets/swhub.js"></script>
 </body>

@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M2).
+// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M3A).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -98,8 +98,14 @@ const SwHubUI = {
 
     // Route to custom interactive stage if built; otherwise fall back to generic stage.
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
+    const isSearchIf   = (mod.id === 'search-interfaces');
     document.getElementById('stage-discover-interfaces').classList.toggle('hidden', !isDiscoverIf);
-    document.getElementById('stage-generic').classList.toggle('hidden', isDiscoverIf);
+    document.getElementById('stage-search-interfaces').classList.toggle('hidden', !isSearchIf);
+    document.getElementById('stage-generic').classList.toggle('hidden', isDiscoverIf || isSearchIf);
+
+    if (isSearchIf) {
+      IfSearchUI.ensureSchemaLoaded();
+    }
 
     document.querySelectorAll('.sw-view').forEach(v => v.classList.remove('active'));
     document.getElementById('view-module').classList.add('active');
@@ -147,6 +153,12 @@ const SwHubUI = {
         document.getElementById('kpi-nodes').textContent = Number(res.nodeCount).toLocaleString();
         document.getElementById('kpi-interfaces').textContent = Number(res.interfaceCount).toLocaleString();
         this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
+
+        // If user switched Orion servers, invalidate cached CP schema so the new server's CPs load cleanly.
+        if (overrides && overrides.server) {
+          IfSearchUI.schemaLoaded = false;
+          IfSearchUI.valuesCache.clear();
+        }
       } else {
         dot.className = 'status-dot dot-down';
         document.getElementById('kpi-web-server').textContent = `Failed @ ${res.testedAt}`;
@@ -249,6 +261,20 @@ const SwHubUI = {
     this.log(`Scanned modules/: ${SwHubState.modules.length} module(s) registered.`, 'ok');
   },
 
+  async loadNodeLookups() {
+    try {
+      const data = await SwHubApi.getJson('/api/lookups/nodes');
+      if (!data.ok) return;
+      const vList = document.getElementById('hub-vendors-list');
+      const mList = document.getElementById('hub-machinetypes-list');
+      if (vList) vList.innerHTML = asArray(data.vendors).map(v => `<option value="${escHtml(v)}"></option>`).join('');
+      if (mList) mList.innerHTML = asArray(data.machineTypes).map(m => `<option value="${escHtml(m)}"></option>`).join('');
+      this.log(`Loaded live lookups: ${asArray(data.vendors).length} vendors, ${asArray(data.machineTypes).length} machine types.`, 'ok');
+    } catch (err) {
+      this.log(`Node lookups load skipped: ${err.message}`, 'warn');
+    }
+  },
+  
   async loadLogs() {
     const data = await SwHubApi.getJson('/api/logs');
     if (!data.ok) return;
@@ -312,7 +338,7 @@ const SwHubUI = {
 };
 // #endregion 03. CORE HUB UI CONTROLLER
 
-// #region 04. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
+// #region 04A. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
 const DiscoverUI = {
   rows: [],
   visibleRows: [],
@@ -411,7 +437,6 @@ const DiscoverUI = {
     this.visibleRows = this.getFilteredAndSorted();
     const tbody = document.getElementById('disc-tbody');
 
-    // Update sort indicators on headers
     document.querySelectorAll('#disc-table th.sortable').forEach(th => {
       th.classList.remove('sort-asc', 'sort-desc');
       if (th.dataset.sort === this.sortField) {
@@ -560,7 +585,6 @@ const DiscoverUI = {
         return;
       }
 
-      // Merge per-row commit results back into our in-memory table rows
       const resultByKey = new Map(asArray(data.results).map(r => [r.Key, r]));
       this.rows.forEach(r => {
         if (resultByKey.has(r.Key)) {
@@ -576,7 +600,7 @@ const DiscoverUI = {
 
       this.renderTable();
       SwHubUI.loadLogs();
-      SwHubUI.testConnection(); // Refresh Overview KPI interface count
+      SwHubUI.testConnection();
     } catch (err) {
       SwHubUI.log(`Commit network error: ${err.message}`, 'err');
     } finally {
@@ -584,11 +608,317 @@ const DiscoverUI = {
     }
   }
 };
-// #endregion 04. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
+// #endregion 04A. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
+
+// #region 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER (M3A)
+const IfSearchUI = {
+  schema: [],
+  schemaLoaded: false,
+  valuesCache: new Map(),
+  cpFilters: [],
+  selectedCpCols: new Set(),
+  rows: [],
+  includedCpFields: [],
+  sortField: 'Node',
+  sortAsc: true,
+
+  async ensureSchemaLoaded() {
+    if (!this.schemaLoaded) {
+      await this.loadSchema(false);
+    }
+  },
+
+  async loadSchema(force = false) {
+    if (force) this.valuesCache.clear();
+    const badge = document.getElementById('ifsearch-schema-badge');
+    badge.textContent = 'Loading CPs...';
+    SwHubUI.log('Loading live Interface Custom Property schema from Orion...');
+
+    try {
+      const data = await SwHubApi.getJson('/api/cp/schema?entity=Interfaces');
+      if (!data.ok) {
+        badge.textContent = 'Schema error';
+        SwHubUI.log(`Failed to load Interface CP schema: ${data.error}`, 'err');
+        return;
+      }
+
+      this.schema = asArray(data.fields);
+      this.schemaLoaded = true;
+      badge.textContent = `${this.schema.length} Interface CPs loaded`;
+
+      const sel = document.getElementById('ifs-cp-field');
+      sel.innerHTML = '<option value="">-- Select Interface CP --</option>' +
+        this.schema.map(cp => {
+          const tag = cp.IsRestricted ? ' [Dropdown]' : '';
+          return `<option value="${escHtml(cp.Field)}">${escHtml(cp.Field)} (${escHtml(cp.DataType)}${tag})</option>`;
+        }).join('');
+
+      if (this.selectedCpCols.size === 0) {
+        this.schema.slice(0, 4).forEach(cp => this.selectedCpCols.add(cp.Field));
+      }
+
+      this.renderCpColumnPicker();
+      SwHubUI.log(`Loaded ${this.schema.length} Interface Custom Properties from ${data.server}.`, 'ok');
+    } catch (err) {
+      badge.textContent = 'Schema error';
+      SwHubUI.log(`CP schema network error: ${err.message}`, 'err');
+    }
+  },
+
+  renderCpColumnPicker() {
+    const grid = document.getElementById('ifs-cp-col-grid');
+    document.getElementById('ifs-col-count').textContent = this.selectedCpCols.size;
+
+    if (this.schema.length === 0) {
+      grid.innerHTML = '<div class="empty-state">No Interface Custom Properties found in Orion.</div>';
+      return;
+    }
+
+    grid.innerHTML = this.schema.map(cp => {
+      const checked = this.selectedCpCols.has(cp.Field) ? 'checked' : '';
+      return `
+        <label class="cp-col-item" title="${escHtml(cp.Description || cp.DataType)}">
+          <input type="checkbox" value="${escHtml(cp.Field)}" ${checked} onchange="IfSearchUI.toggleCpCol(this)" />
+          <span>${escHtml(cp.Field)}</span>
+        </label>`;
+    }).join('');
+  },
+
+  toggleCpCol(el) {
+    if (el.checked) this.selectedCpCols.add(el.value);
+    else this.selectedCpCols.delete(el.value);
+    document.getElementById('ifs-col-count').textContent = this.selectedCpCols.size;
+  },
+
+  selectAllCpCols() {
+    this.schema.forEach(cp => this.selectedCpCols.add(cp.Field));
+    this.renderCpColumnPicker();
+  },
+
+  clearCpCols() {
+    this.selectedCpCols.clear();
+    this.renderCpColumnPicker();
+  },
+
+  async onCpFieldChange() {
+    const field = document.getElementById('ifs-cp-field').value;
+    const hint  = document.getElementById('ifs-cp-hint');
+    const dl    = document.getElementById('ifs-cp-datalist');
+    dl.innerHTML = '';
+
+    if (!field) {
+      hint.textContent = 'Select an Interface Custom Property to see its data type and live value suggestions.';
+      return;
+    }
+
+    const def = this.schema.find(c => c.Field === field);
+    hint.textContent = `Loading live values for ${field}...`;
+
+    try {
+      let valData = this.valuesCache.get(field);
+      if (!valData) {
+        valData = await SwHubApi.getJson(`/api/cp/values?entity=Interfaces&field=${encodeURIComponent(field)}`);
+        if (valData.ok) this.valuesCache.set(field, valData);
+      }
+
+      if (valData && valData.ok) {
+        const vals = asArray(valData.values);
+        dl.innerHTML = vals.map(v => `<option value="${escHtml(v)}"></option>`).join('');
+        const descPart = def?.Description ? ` | ${def.Description}` : '';
+        hint.textContent = `${field} (${def?.DataType || 'text'}) - ${vals.length} suggestion(s) loaded (${valData.configuredCount} configured, ${valData.liveDistinctCount} live in Orion)${descPart}`;
+      } else {
+        hint.textContent = `Could not load values for ${field}: ${valData?.error || 'Unknown error'}`;
+      }
+    } catch (err) {
+      hint.textContent = `Error loading values for ${field}: ${err.message}`;
+    }
+  },
+
+  onCpOpChange() {
+    const op = document.getElementById('ifs-cp-op').value;
+    const valInput = document.getElementById('ifs-cp-val');
+    const noVal = (op === 'BLANK' || op === 'NOT_BLANK');
+    valInput.disabled = noVal;
+    if (noVal) valInput.value = '';
+  },
+
+  addCpFilter() {
+    const field = document.getElementById('ifs-cp-field').value;
+    const op    = document.getElementById('ifs-cp-op').value;
+    const val   = document.getElementById('ifs-cp-val').value.trim();
+
+    if (!field) {
+      alert('Select an Interface Custom Property first.');
+      return;
+    }
+    if ((op === 'LIKE' || op === 'EQ') && !val) {
+      alert('Enter or select a value for this Custom Property filter (or choose Is Blank / Is Not Blank).');
+      return;
+    }
+
+    this.cpFilters.push({ Field: field, Operator: op, Value: val });
+    this.selectedCpCols.add(field);
+    this.renderCpColumnPicker();
+    this.renderCpChips();
+    document.getElementById('ifs-cp-val').value = '';
+  },
+
+  removeCpFilter(idx) {
+    this.cpFilters.splice(idx, 1);
+    this.renderCpChips();
+  },
+
+  renderCpChips() {
+    const container = document.getElementById('ifs-cp-chips');
+    if (this.cpFilters.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+
+    container.innerHTML = this.cpFilters.map((f, idx) => {
+      const label = (f.Operator === 'BLANK')
+        ? `${f.Field} IS BLANK`
+        : (f.Operator === 'NOT_BLANK')
+          ? `${f.Field} IS NOT BLANK`
+          : `${f.Field} ${f.Operator} "${f.Value}"`;
+      return `
+        <span class="cp-chip">
+          <span>${escHtml(label)}</span>
+          <button onclick="IfSearchUI.removeCpFilter(${idx})" title="Remove filter">&times;</button>
+        </span>`;
+    }).join('');
+  },
+
+  clearAll() {
+    ['ifs-node', 'ifs-caption', 'ifs-vendor', 'ifs-cp-val', 'ifs-table-filter'].forEach(id => {
+      document.getElementById(id).value = '';
+    });
+    document.getElementById('ifs-status').value = '';
+    this.cpFilters = [];
+    this.rows = [];
+    this.renderCpChips();
+    document.getElementById('ifs-status-meta').textContent = 'Filters cleared.';
+    this.renderTable();
+  },
+
+  async runSearch() {
+    const btn  = document.getElementById('btn-ifs-search');
+    const meta = document.getElementById('ifs-status-meta');
+    btn.disabled = true;
+    btn.textContent = 'Querying Orion...';
+    meta.textContent = 'Querying Orion.NPM.Interfaces with live Custom Properties...';
+
+    const payload = {
+      nodeCaptionLike:      document.getElementById('ifs-node').value.trim(),
+      interfaceCaptionLike: document.getElementById('ifs-caption').value.trim(),
+      vendor:               document.getElementById('ifs-vendor').value.trim(),
+      statusFilter:         document.getElementById('ifs-status').value,
+      maxRows:              Number(document.getElementById('ifs-max').value) || 250,
+      cpFilters:            this.cpFilters,
+      includeCpFields:      Array.from(this.selectedCpCols)
+    };
+
+    try {
+      const data = await SwHubApi.postJson('/api/modules/search-interfaces/query', payload);
+      if (!data.ok) {
+        meta.textContent = `Search error: ${data.error}`;
+        SwHubUI.log(`Interface search failed: ${data.error}`, 'err');
+        return;
+      }
+
+      this.rows = asArray(data.results);
+      this.includedCpFields = asArray(data.includedCpFields);
+      meta.textContent = `Returned ${this.rows.length} interface(s) from ${data.server} in ${(data.elapsedMs / 1000).toFixed(2)}s (limit ${data.maxRows}).`;
+      SwHubUI.log(`Interface search returned ${this.rows.length} row(s) with ${this.includedCpFields.length} CP column(s).`, 'ok');
+      this.renderTable();
+    } catch (err) {
+      meta.textContent = `Network error: ${err.message}`;
+      SwHubUI.log(`Interface search network error: ${err.message}`, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Search Interfaces';
+    }
+  },
+
+  sortBy(field) {
+    if (this.sortField === field) this.sortAsc = !this.sortAsc;
+    else { this.sortField = field; this.sortAsc = true; }
+    this.renderTable();
+  },
+
+  getCellValue(row, field) {
+    if (field.startsWith('CP:')) {
+      const cpName = field.slice(3);
+      return row.CustomProps ? (row.CustomProps[cpName] ?? '') : '';
+    }
+    return row[field] ?? '';
+  },
+
+  renderTable() {
+    const thead = document.getElementById('ifs-thead');
+    const tbody = document.getElementById('ifs-tbody');
+    const q     = (document.getElementById('ifs-table-filter').value || '').trim().toLowerCase();
+
+    const baseCols = [
+      { key: 'StatusText', label: 'Status' },
+      { key: 'Node',       label: 'Node' },
+      { key: 'IPAddress',  label: 'IP Address' },
+      { key: 'Caption',    label: 'Interface Caption' },
+      { key: 'Vendor',     label: 'Vendor' }
+    ];
+    const cpCols = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
+    const allCols = [...baseCols, ...cpCols];
+
+    thead.innerHTML = '<tr>' + allCols.map(c => {
+      const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
+      return `<th class="${cls}" onclick="IfSearchUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
+    }).join('') + '</tr>';
+
+    let filtered = this.rows.filter(r => {
+      if (!q) return true;
+      return allCols.some(c => String(this.getCellValue(r, c.key)).toLowerCase().includes(q));
+    });
+
+    const dir = this.sortAsc ? 1 : -1;
+    filtered.sort((a, b) => {
+      const av = this.getCellValue(a, this.sortField);
+      const bv = this.getCellValue(b, this.sortField);
+      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+
+    document.getElementById('ifs-count-badge').textContent = `${filtered.length} / ${this.rows.length} shown`;
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="${allCols.length}" class="empty-state">No matching monitored interfaces.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(r => {
+      const statusCls = (r.StatusCode === 1) ? 'pill-up' : (r.StatusCode === 2 ? 'pill-down' : 'pill-dry');
+      const cpCells = this.includedCpFields.map(f => {
+        const val = r.CustomProps ? (r.CustomProps[f] ?? '') : '';
+        return val
+          ? `<td class="cp-cell">${escHtml(val)}</td>`
+          : `<td class="cp-cell cp-cell-empty">-</td>`;
+      }).join('');
+
+      return `
+        <tr>
+          <td><span class="sw-pill ${statusCls}">${escHtml(r.StatusText || r.StatusCode)}</span></td>
+          <td><strong>${escHtml(r.Node)}</strong></td>
+          <td class="mono-cell">${escHtml(r.IPAddress)}</td>
+          <td class="caption-cell">${escHtml(r.Caption)}</td>
+          <td>${escHtml(r.Vendor)}</td>
+          ${cpCells}
+        </tr>`;
+    }).join('');
+  }
+};
+// #endregion 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER (M3A)
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {
-  SwHubUI.log('Initializing SW-Hub Web Console (M2)...');
+  SwHubUI.log('Initializing SW-Hub Web Console (M3A)...');
 
   // Press Enter inside any Discovery filter box to trigger Dry-Run Scan
   ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware'].forEach(id => {
@@ -596,7 +926,18 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') DiscoverUI.runScan(); });
   });
 
+  // Press Enter inside Interface Search filter boxes to trigger Search
+  ['ifs-node', 'ifs-caption', 'ifs-vendor'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') IfSearchUI.runSearch(); });
+  });
+
+  // Press Enter inside the CP value box to add the CP filter chip immediately
+  const cpValEl = document.getElementById('ifs-cp-val');
+  if (cpValEl) cpValEl.addEventListener('keydown', e => { if (e.key === 'Enter') IfSearchUI.addCpFilter(); });
+
   await SwHubUI.refreshAll();
   await SwHubUI.testConnection();
+  await SwHubUI.loadNodeLookups();
 });
 // #endregion 05. BOOTSTRAP & KEYBOARD SHORTCUTS

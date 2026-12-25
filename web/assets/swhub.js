@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M3A+).
+// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M3A+ Graphing).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -203,7 +203,6 @@ const SwHubUI = {
 
     this.ensureCreditsControls();
 
-    // Route to custom interactive stage if built; otherwise fall back to generic/preview stage.
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
     const isSearchIf   = (mod.id === 'search-interfaces');
     document.getElementById('stage-discover-interfaces').classList.toggle('hidden', !isDiscoverIf);
@@ -211,6 +210,7 @@ const SwHubUI = {
     document.getElementById('stage-generic').classList.toggle('hidden', isDiscoverIf || isSearchIf);
 
     if (isSearchIf) {
+      IfSearchUI.ensureGraphControls();
       IfSearchUI.ensureSchemaLoaded();
     }
 
@@ -277,10 +277,10 @@ const SwHubUI = {
         document.getElementById('kpi-interfaces').textContent = Number(res.interfaceCount).toLocaleString();
         this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
 
-        // If user switched Orion servers, invalidate cached CP schema so the new server's CPs load cleanly.
         if (overrides && overrides.server) {
           IfSearchUI.schemaLoaded = false;
           IfSearchUI.valuesCache.clear();
+          IfSearchUI.metricCache.clear();
         }
       } else {
         dot.className = 'status-dot dot-down';
@@ -746,7 +746,7 @@ const DiscoverUI = {
 };
 // #endregion 04A. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
 
-// #region 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER (M3A)
+// #region 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER + GRAPHING (M3A+)
 const IfSearchUI = {
   schema: [],
   schemaLoaded: false,
@@ -754,9 +754,91 @@ const IfSearchUI = {
   cpFilters: [],
   selectedCpCols: new Set(),
   rows: [],
+  visibleRows: [],
   includedCpFields: [],
   sortField: 'Node',
   sortAsc: true,
+
+  // Graphing state
+  selectedIfIds: new Set(),
+  lastClickedIdx: null,
+  expandedIfIds: new Set(),
+  gridOpen: false,
+  graphMinutes: 4320,       // Default: 3 Days
+  graphMetric: 'bandwidth',
+  graphFitMode: 'auto',     // Default: Auto-Fit to StatCollection polling cadence
+  metricCache: new Map(),
+
+  ensureGraphControls() {
+    if (document.getElementById('ifs-graph-toolbar')) return;
+    const thead = document.getElementById('ifs-thead');
+    const tableWrap = thead ? thead.closest('.table-wrap') || thead.closest('table') : null;
+    if (!tableWrap) return;
+
+    const bar = document.createElement('div');
+    bar.id = 'ifs-graph-toolbar';
+    bar.className = 'ifs-graph-toolbar';
+    bar.innerHTML = `
+      <div class="ifs-graph-bar-group">
+        <button type="button" id="btn-ifs-graph-selected" class="btn-primary" disabled onclick="IfSearchUI.openGraphGrid()">
+          Graph Selected (0)
+        </button>
+        <button type="button" id="btn-ifs-clear-sel" class="btn-secondary" onclick="IfSearchUI.clearGraphSelection()">
+          Clear Selection
+        </button>
+      </div>
+      <div class="ifs-graph-bar-group">
+        <label class="ifs-graph-label">Metric:
+          <select id="ifs-graph-metric" class="ifs-graph-select" onchange="IfSearchUI.onGraphOptionsChange()">
+            <option value="bandwidth" selected>Bandwidth (bps)</option>
+            <option value="utilization">Utilization %</option>
+            <option value="errors">Errors</option>
+            <option value="discards">Discards</option>
+            <option value="packets">Packets</option>
+          </select>
+        </label>
+        <label class="ifs-graph-label">Timeframe:
+          <select id="ifs-graph-minutes" class="ifs-graph-select" onchange="IfSearchUI.onGraphOptionsChange()">
+            <option value="60">1 Hour</option>
+            <option value="360">6 Hours</option>
+            <option value="1440">24 Hours</option>
+            <option value="4320" selected>3 Days (Default)</option>
+            <option value="10080">7 Days</option>
+            <option value="20160">14 Days</option>
+            <option value="43200">30 Days</option>
+          </select>
+        </label>
+        <label class="ifs-graph-label" title="Aligns chart buckets with each interface's StatCollection polling interval to prevent disconnected dots.">Polling Fit:
+          <select id="ifs-graph-fit" class="ifs-graph-select" onchange="IfSearchUI.onGraphFitChange()">
+            <option value="auto" selected>Auto-Fit (Polling-Aware)</option>
+            <option value="raw">Raw (Connect All)</option>
+            <option value="5">5-Min Buckets</option>
+            <option value="15">15-Min Buckets</option>
+            <option value="30">30-Min Buckets</option>
+            <option value="60">1-Hour Buckets</option>
+          </select>
+        </label>
+      </div>
+    `;
+
+    const gridPanel = document.createElement('div');
+    gridPanel.id = 'ifs-graph-grid-panel';
+    gridPanel.className = 'ifs-graph-grid-panel hidden';
+    gridPanel.innerHTML = `
+      <div class="ifs-grid-header">
+        <div>
+          <strong id="ifs-grid-title">Multi-Interface Graph Grid</strong>
+          <span class="ifs-grid-sub" id="ifs-grid-sub"></span>
+        </div>
+        <button type="button" class="btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
+      </div>
+      <div id="ifs-grid-combined"></div>
+      <div id="ifs-grid-cards" class="ifs-grid-cards"></div>
+    `;
+
+    tableWrap.parentNode.insertBefore(bar, tableWrap);
+    tableWrap.parentNode.insertBefore(gridPanel, tableWrap);
+  },
 
   async ensureSchemaLoaded() {
     if (!this.schemaLoaded) {
@@ -932,12 +1014,16 @@ const IfSearchUI = {
     document.getElementById('ifs-status').value = '';
     this.cpFilters = [];
     this.rows = [];
+    this.selectedIfIds.clear();
+    this.expandedIfIds.clear();
+    this.closeGraphGrid();
     this.renderCpChips();
     document.getElementById('ifs-status-meta').textContent = 'Filters cleared.';
     this.renderTable();
   },
 
   async runSearch() {
+    this.ensureGraphControls();
     const btn  = document.getElementById('btn-ifs-search');
     const meta = document.getElementById('ifs-status-meta');
     btn.disabled = true;
@@ -964,6 +1050,11 @@ const IfSearchUI = {
 
       this.rows = asArray(data.results);
       this.includedCpFields = asArray(data.includedCpFields);
+      this.selectedIfIds.clear();
+      this.expandedIfIds.clear();
+      this.lastClickedIdx = null;
+      this.closeGraphGrid();
+
       meta.textContent = `Returned ${this.rows.length} interface(s) from ${data.server} in ${(data.elapsedMs / 1000).toFixed(2)}s (limit ${data.maxRows}).`;
       SwHubUI.log(`Interface search returned ${this.rows.length} row(s) with ${this.includedCpFields.length} CP column(s).`, 'ok');
       this.renderTable();
@@ -990,25 +1081,233 @@ const IfSearchUI = {
     return row[field] ?? '';
   },
 
+  updateGraphSelectionBadge() {
+    const btn = document.getElementById('btn-ifs-graph-selected');
+    if (!btn) return;
+    const count = this.selectedIfIds.size;
+    btn.disabled = (count === 0);
+    btn.textContent = `Graph Selected (${count})`;
+  },
+
+  clearGraphSelection() {
+    this.selectedIfIds.clear();
+    this.lastClickedIdx = null;
+    this.renderTable();
+  },
+
+  toggleMasterGraphCheck(el) {
+    if (el.checked) {
+      this.visibleRows.slice(0, 25).forEach(r => this.selectedIfIds.add(Number(r.InterfaceID)));
+    } else {
+      this.visibleRows.forEach(r => this.selectedIfIds.delete(Number(r.InterfaceID)));
+    }
+    this.renderTable();
+  },
+
+  handleCheckClick(e, idx, interfaceId) {
+    e.stopPropagation();
+    const id = Number(interfaceId);
+    const targetState = e.target.checked;
+
+    if (e.shiftKey && this.lastClickedIdx !== null) {
+      const start = Math.min(this.lastClickedIdx, idx);
+      const end   = Math.max(this.lastClickedIdx, idx);
+      for (let i = start; i <= end; i++) {
+        const r = this.visibleRows[i];
+        if (r) {
+          if (targetState) this.selectedIfIds.add(Number(r.InterfaceID));
+          else this.selectedIfIds.delete(Number(r.InterfaceID));
+        }
+      }
+    } else {
+      if (targetState) this.selectedIfIds.add(id);
+      else this.selectedIfIds.delete(id);
+    }
+
+    this.lastClickedIdx = idx;
+    this.renderTable();
+  },
+
+  async fetchInterfaceMetrics(ids) {
+    const metric  = this.graphMetric;
+    const minutes = this.graphMinutes;
+    const missing = ids.filter(id => !this.metricCache.has(`${id}:${metric}:${minutes}`));
+
+    if (missing.length > 0) {
+      SwHubUI.log(`Fetching ${metric} metrics (${minutes}m) for ${missing.length} interface(s)...`);
+      const data = await SwHubApi.postJson('/api/modules/search-interfaces/metrics', {
+        interfaceIds: missing,
+        minutes,
+        metric
+      });
+      if (!data.ok) {
+        SwHubUI.log(`Metrics query failed: ${data.error}`, 'err');
+        throw new Error(data.error || 'Metrics query failed');
+      }
+      asArray(data.interfaces).forEach(item => {
+        this.metricCache.set(`${item.interfaceId}:${metric}:${minutes}`, item);
+      });
+      SwHubUI.log(`Loaded ${metric} metrics in ${(data.elapsedMs / 1000).toFixed(2)}s.`, 'ok');
+    }
+
+    return ids.map(id => this.metricCache.get(`${id}:${metric}:${minutes}`)).filter(Boolean);
+  },
+
+  async toggleInlineGraph(interfaceId) {
+    const id = Number(interfaceId);
+    if (this.expandedIfIds.has(id)) {
+      this.expandedIfIds.delete(id);
+      this.renderTable();
+      return;
+    }
+
+    this.expandedIfIds.add(id);
+    this.renderTable();
+    await this.renderInlineChartSlot(id);
+  },
+
+  async renderInlineChartSlot(interfaceId) {
+    const slot = document.getElementById(`ifs-inline-chart-${interfaceId}`);
+    if (!slot) return;
+    slot.innerHTML = '<div class="swhub-chart-loading">Loading polling-aware metrics from Orion...</div>';
+
+    try {
+      const items = await this.fetchInterfaceMetrics([interfaceId]);
+      if (items.length === 0) {
+        slot.innerHTML = '<div class="swhub-chart-empty">No metric data returned for this interface.</div>';
+        return;
+      }
+      window.SwHubCharts.renderChart(slot, items[0], {
+        metric:  this.graphMetric,
+        minutes: this.graphMinutes,
+        fitMode: this.graphFitMode,
+        height:  230
+      });
+    } catch (err) {
+      slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(err.message)}</div>`;
+    }
+  },
+
+  async openGraphGrid() {
+    const ids = Array.from(this.selectedIfIds).slice(0, 25);
+    if (ids.length === 0) return;
+
+    this.gridOpen = true;
+    const panel    = document.getElementById('ifs-graph-grid-panel');
+    const combEl   = document.getElementById('ifs-grid-combined');
+    const cardsEl  = document.getElementById('ifs-grid-cards');
+    const metricDef = window.SwHubCharts.METRIC_DEFS[this.graphMetric];
+
+    panel.classList.remove('hidden');
+    setTextIfExists('ifs-grid-title', `Graph Grid — ${metricDef.label} (${ids.length} interface${ids.length === 1 ? '' : 's'})`);
+    setTextIfExists('ifs-grid-sub', `Timeframe: ${this.graphMinutes >= 1440 ? (this.graphMinutes / 1440) + 'd' : (this.graphMinutes / 60) + 'h'} • Fit: ${this.graphFitMode}`);
+    combEl.innerHTML  = '';
+    cardsEl.innerHTML = '<div class="swhub-chart-loading">Querying Orion time-series data...</div>';
+
+    try {
+      const items = await this.fetchInterfaceMetrics(ids);
+      if (items.length === 0) {
+        cardsEl.innerHTML = '<div class="swhub-chart-empty">No metric data returned.</div>';
+        return;
+      }
+
+      // Combined Total Bandwidth card when 2+ interfaces are selected in Bandwidth mode
+      if (this.graphMetric === 'bandwidth' && items.length >= 2) {
+        const combined = window.SwHubCharts.buildCombinedBandwidth(items, this.graphFitMode);
+        combEl.innerHTML = `
+          <div class="ifs-graph-card ifs-graph-card-combined">
+            <div class="ifs-graph-card-head">
+              <strong>${escHtml(combined.node)}</strong>
+              <span class="ifs-graph-card-sub">${escHtml(combined.caption)}</span>
+            </div>
+            <div id="ifs-combined-chart-slot"></div>
+          </div>
+        `;
+        window.SwHubCharts.renderChart(document.getElementById('ifs-combined-chart-slot'), combined, {
+          metric:  'bandwidth',
+          minutes: this.graphMinutes,
+          fitMode: 'raw', // Already aligned & bucketed cleanly in buildCombinedBandwidth
+          height:  240
+        });
+      }
+
+      cardsEl.innerHTML = items.map(it => `
+        <div class="ifs-graph-card">
+          <div class="ifs-graph-card-head">
+            <strong>${escHtml(it.node)}</strong>
+            <span class="ifs-graph-card-sub">${escHtml(it.caption)}</span>
+          </div>
+          <div id="ifs-grid-chart-${it.interfaceId}"></div>
+        </div>
+      `).join('');
+
+      items.forEach(it => {
+        const target = document.getElementById(`ifs-grid-chart-${it.interfaceId}`);
+        if (target) {
+          window.SwHubCharts.renderChart(target, it, {
+            metric:  this.graphMetric,
+            minutes: this.graphMinutes,
+            fitMode: this.graphFitMode,
+            height:  215
+          });
+        }
+      });
+    } catch (err) {
+      cardsEl.innerHTML = `<div class="swhub-chart-empty">Error loading Graph Grid: ${escHtml(err.message)}</div>`;
+    }
+  },
+
+  closeGraphGrid() {
+    this.gridOpen = false;
+    const panel = document.getElementById('ifs-graph-grid-panel');
+    if (panel) panel.classList.add('hidden');
+  },
+
+  async onGraphOptionsChange() {
+    this.graphMetric  = document.getElementById('ifs-graph-metric').value;
+    this.graphMinutes = Number(document.getElementById('ifs-graph-minutes').value) || 4320;
+    await this.rerenderOpenGraphs();
+  },
+
+  async onGraphFitChange() {
+    this.graphFitMode = document.getElementById('ifs-graph-fit').value;
+    await this.rerenderOpenGraphs();
+  },
+
+  async rerenderOpenGraphs() {
+    if (this.gridOpen && this.selectedIfIds.size > 0) {
+      await this.openGraphGrid();
+    }
+    for (const id of this.expandedIfIds) {
+      await this.renderInlineChartSlot(id);
+    }
+  },
+
   renderTable() {
+    this.ensureGraphControls();
     const thead = document.getElementById('ifs-thead');
     const tbody = document.getElementById('ifs-tbody');
     const q     = (document.getElementById('ifs-table-filter').value || '').trim().toLowerCase();
 
     const baseCols = [
-      { key: 'StatusText', label: 'Status' },
-      { key: 'Node',       label: 'Node' },
-      { key: 'IPAddress',  label: 'IP Address' },
-      { key: 'Caption',    label: 'Interface Caption' },
-      { key: 'Vendor',     label: 'Vendor' }
+      { key: 'StatusText',     label: 'Status' },
+      { key: 'Node',           label: 'Node' },
+      { key: 'IPAddress',      label: 'IP Address' },
+      { key: 'Caption',        label: 'Interface Caption' },
+      { key: 'StatCollection', label: 'Poll' },
+      { key: 'Vendor',         label: 'Vendor' }
     ];
     const cpCols = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
     const allCols = [...baseCols, ...cpCols];
+    const totalColSpan = allCols.length + 2; // + checkbox + Graph button
 
-    thead.innerHTML = '<tr>' + allCols.map(c => {
-      const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
-      return `<th class="${cls}" onclick="IfSearchUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
-    }).join('') + '</tr>';
+    thead.innerHTML = '<tr>' +
+      `<th class="col-check"><input type="checkbox" id="ifs-master-check" onchange="IfSearchUI.toggleMasterGraphCheck(this)" title="Select visible (up to 25)" /></th>` +
+      '<th style="width:74px;">Graph</th>' +
+      allCols.map(c => {
+        const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
+        return `<th class="${cls}" onclick="IfSearchUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
+      }).join('') + '</tr>';
 
     let filtered = this.rows.filter(r => {
       if (!q) return true;
@@ -1019,18 +1318,27 @@ const IfSearchUI = {
     filtered.sort((a, b) => {
       const av = this.getCellValue(a, this.sortField);
       const bv = this.getCellValue(b, this.sortField);
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
       return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
     });
 
+    this.visibleRows = filtered;
     document.getElementById('ifs-count-badge').textContent = `${filtered.length} / ${this.rows.length} shown`;
+    this.updateGraphSelectionBadge();
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="${allCols.length}" class="empty-state">No matching monitored interfaces.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${totalColSpan}" class="empty-state">No matching monitored interfaces.</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = filtered.map(r => {
+    let html = '';
+    filtered.forEach((r, idx) => {
+      const id        = Number(r.InterfaceID);
+      const isSel     = this.selectedIfIds.has(id);
+      const isExp     = this.expandedIfIds.has(id);
       const statusCls = (r.StatusCode === 1) ? 'pill-up' : (r.StatusCode === 2 ? 'pill-down' : 'pill-dry');
+      const pollText  = r.StatCollection ? `${r.StatCollection}m` : '9m';
+
       const cpCells = this.includedCpFields.map(f => {
         const val = r.CustomProps ? (r.CustomProps[f] ?? '') : '';
         return val
@@ -1038,42 +1346,71 @@ const IfSearchUI = {
           : `<td class="cp-cell cp-cell-empty">-</td>`;
       }).join('');
 
-      return `
-        <tr>
+      html += `
+        <tr class="${isSel ? 'row-selected' : ''}">
+          <td class="col-check">
+            <input type="checkbox" ${isSel ? 'checked' : ''} onclick="IfSearchUI.handleCheckClick(event, ${idx}, ${id})" />
+          </td>
+          <td>
+            <button type="button" class="btn-row-graph ${isExp ? 'active' : ''}" onclick="IfSearchUI.toggleInlineGraph(${id})">
+              ${isExp ? 'Hide' : 'Graph'}
+            </button>
+          </td>
           <td><span class="sw-pill ${statusCls}">${escHtml(r.StatusText || r.StatusCode)}</span></td>
           <td><strong>${escHtml(r.Node)}</strong></td>
           <td class="mono-cell">${escHtml(r.IPAddress)}</td>
           <td class="caption-cell">${escHtml(r.Caption)}</td>
+          <td class="mono-cell">${escHtml(pollText)}</td>
           <td>${escHtml(r.Vendor)}</td>
           ${cpCells}
         </tr>`;
-    }).join('');
+
+      if (isExp) {
+        html += `
+          <tr class="ifs-inline-chart-row">
+            <td colspan="${totalColSpan}">
+              <div class="ifs-inline-chart-box">
+                <div class="ifs-graph-card-head">
+                  <strong>${escHtml(r.Node)} &mdash; ${escHtml(r.Caption)}</strong>
+                  <button type="button" class="btn-row-graph" onclick="IfSearchUI.toggleInlineGraph(${id})">&times; Close</button>
+                </div>
+                <div id="ifs-inline-chart-${id}"></div>
+              </div>
+            </td>
+          </tr>`;
+      }
+    });
+
+    tbody.innerHTML = html;
+
+    // Re-hydrate any open inline charts after sort/filter re-render
+    this.expandedIfIds.forEach(id => {
+      if (document.getElementById(`ifs-inline-chart-${id}`)) {
+        this.renderInlineChartSlot(id);
+      }
+    });
   }
 };
-// #endregion 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER (M3A)
+// #endregion 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER + GRAPHING (M3A+)
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {
   SwHubUI.log('Initializing SW-Hub Web Console...');
 
-  // Close Info/Credits modal on Escape
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') SwHubUI.closeCreditsModal();
   });
 
-  // Press Enter inside any Discovery filter box to trigger Dry-Run Scan
   ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') DiscoverUI.runScan(); });
   });
 
-  // Press Enter inside Interface Search filter boxes to trigger Search
   ['ifs-node', 'ifs-caption', 'ifs-vendor'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.addEventListener('keydown', e => { if (e.key === 'Enter') IfSearchUI.runSearch(); });
   });
 
-  // Press Enter inside the CP value box to add the CP filter chip immediately
   const cpValEl = document.getElementById('ifs-cp-val');
   if (cpValEl) cpValEl.addEventListener('keydown', e => { if (e.key === 'Enter') IfSearchUI.addCpFilter(); });
 

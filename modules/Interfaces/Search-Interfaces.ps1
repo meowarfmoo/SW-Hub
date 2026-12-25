@@ -1,7 +1,7 @@
 #HUB_META_NAME: Search Interfaces & Custom Properties
 #HUB_META_CATEGORY: Interfaces
-#HUB_META_VERSION: 1.0.1
-#HUB_META_DESC: Read-only monitored interface explorer with live, dynamic Interface Custom Property discovery and stacked CP filtering.
+#HUB_META_VERSION: 1.1.0
+#HUB_META_DESC: Read-only monitored interface explorer with live Interface Custom Property discovery, stacked CP filtering, and polling-aware traffic/error graphing.
 #HUB_META_AUTHOR: wluther
 #HUB_META_THWACK: https://thwack.solarwinds.com/members/wluther
 #HUB_META_GITHUB: https://github.com/meowarfmoo/SW-Hub
@@ -46,15 +46,12 @@ if ($SwisConnection) {
 #endregion 01. PARAMETERS & INITIALIZATION
 
 #region 02. LIVE INTERFACE CP SCHEMA VALIDATION
-# Always pull live schema from Orion so newly created CPs work immediately and invalid fields are rejected.
 $schemaList = @(Get-SwHubCustomProperties -Swis $swis -Entity 'Interfaces')
 $schemaByName = @{}
 foreach ($cp in $schemaList) {
     $schemaByName[$cp.Field.ToLowerInvariant()] = $cp
 }
 
-# Build validated list of CP columns to include in the SELECT output.
-# Automatically include any CP field that the user is actively filtering on.
 $selectedCpFields = [System.Collections.Generic.List[string]]::new()
 $selectedSet      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
@@ -90,9 +87,9 @@ $selectCols.Add("I.Alias AS [Alias]")
 $selectCols.Add("I.Status AS [StatusCode]")
 $selectCols.Add("I.StatusDescription AS [StatusText]")
 $selectCols.Add("I.InBandwidth AS [InBandwidth]")
+$selectCols.Add("I.StatCollection AS [StatCollection]")
 
 foreach ($cpField in $selectedCpFields) {
-    # Prefixing with CP_ prevents collisions if someone names a CP "Status" or "Vendor".
     $selectCols.Add("I.CustomProperties.[$cpField] AS [CP_$cpField]")
 }
 
@@ -121,7 +118,6 @@ switch ($StatusFilter) {
     'Other'     { $where.Add("I.Status NOT IN (1, 2, 9)") }
 }
 
-# Dynamic Interface CP WHERE clauses
 $cpIdx = 0
 foreach ($f in @($CpFilters)) {
     if ($null -eq $f -or [string]::IsNullOrWhiteSpace($f.Field)) { continue }
@@ -164,7 +160,6 @@ foreach ($f in @($CpFilters)) {
             $cpIdx++
         }
         default {
-            # Default: LIKE / Contains (auto-wraps in % wildcards if user didn't supply any)
             $pName = "cpf_$cpIdx"
             $likeVal = $rawVal.Trim()
             if ($likeVal -notmatch '[%_]') { $likeVal = "%$likeVal%" }
@@ -204,18 +199,19 @@ foreach ($r in $rawRows) {
     }
 
     $formatted.Add([PSCustomObject]@{
-        InterfaceID = [int]$r.InterfaceID
-        NodeID      = [int]$r.NodeID
-        Node        = [string]$r.Node
-        IPAddress   = [string]$r.IPAddress
-        Vendor      = [string]$r.Vendor
-        ifIndex     = [int]$r.ifIndex
-        Caption     = [string]$r.Caption
-        Alias       = if ($r.Alias) { [string]$r.Alias } else { "" }
-        StatusCode  = [int]$r.StatusCode
-        StatusText  = if ($r.StatusText) { [string]$r.StatusText } else { "" }
-        InBandwidth = if ($null -ne $r.InBandwidth) { [double]$r.InBandwidth } else { 0 }
-        CustomProps = $cpBag
+        InterfaceID    = [int]$r.InterfaceID
+        NodeID         = [int]$r.NodeID
+        Node           = [string]$r.Node
+        IPAddress      = [string]$r.IPAddress
+        Vendor         = [string]$r.Vendor
+        ifIndex        = [int]$r.ifIndex
+        Caption        = [string]$r.Caption
+        Alias          = if ($r.Alias) { [string]$r.Alias } else { "" }
+        StatusCode     = [int]$r.StatusCode
+        StatusText     = if ($r.StatusText) { [string]$r.StatusText } else { "" }
+        InBandwidth    = if ($null -ne $r.InBandwidth) { [double]$r.InBandwidth } else { 0 }
+        StatCollection = if ($null -ne $r.StatCollection -and [int]$r.StatCollection -gt 0) { [int]$r.StatCollection } else { 9 }
+        CustomProps    = $cpBag
     })
 }
 
@@ -233,6 +229,6 @@ if ($PassThru) {
 } elseif ($AsJson) {
     return ($payload | ConvertTo-Json -Depth 6)
 } elseif ($formatted.Count -gt 0) {
-    $formatted | Select-Object Node, Caption, StatusText | Format-Table -AutoSize
+    $formatted | Select-Object Node, Caption, StatusText, StatCollection | Format-Table -AutoSize
 }
 #endregion 04. EXECUTE & FORMAT OUTPUT

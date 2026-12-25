@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (Track A - Milestone 2).
+# Zero-dependency PowerShell HTTP server for SW-Hub (Track A - M3A+ Graphing).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -100,7 +100,6 @@ function Read-JsonBody {
 }
 
 function Get-SwHubActiveSwis {
-    # Single connection builder shared by /api/connection/test and all module endpoints.
     $targetServer = $script:Session.OrionServer
     $targetMode   = $script:Session.ConnectionMode
     $isOrionBox   = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
@@ -135,7 +134,6 @@ function Get-SwHubActiveSwis {
 }
 
 function Get-SwHubModules {
-    # Reusing the exact #HUB_META_* contract from Start-SwHub.ps1 so CLI and Web never drift.
     $found = [System.Collections.Generic.List[object]]::new()
     if (-not (Test-Path $ModulesRoot)) { return @() }
 
@@ -262,7 +260,6 @@ function Invoke-DiscoverInterfacesScan {
     $modelLike    = if ($Body -and $Body.modelLike)    { $Body.modelLike.Trim() }    else { "" }
     $firmwareLike = if ($Body -and $Body.firmwareLike) { $Body.firmwareLike.Trim() } else { "" }
 
-    # Safety guardrail: prevent accidental blind SNMP discovery against the entire Orion database.
     if (-not ($captionLike -or $vendor -or $modelLike -or $firmwareLike)) {
         return @{ ok = $false; error = "Provide at least one filter (Node Caption, Vendor, Model, or Firmware) before scanning so we don't SNMP-flood the whole network." }
     }
@@ -305,7 +302,6 @@ function Invoke-DiscoverInterfacesCommit {
         return @{ ok = $false; error = "No interfaces selected for commit." }
     }
 
-    # Extract distinct NodeIDs and strict "NodeID:ifIndex" allowlist keys.
     $nodeIds  = @($selected | ForEach-Object { [int]$_.nodeId } | Select-Object -Unique)
     $onlyKeys = @($selected | ForEach-Object { "$($_.nodeId):$($_.ifIndex)" } | Select-Object -Unique)
 
@@ -420,6 +416,178 @@ function Invoke-SearchInterfacesQuery {
 }
 #endregion 03B. CUSTOM PROPERTIES (READ LAYER) & INTERFACE SEARCH (M3A)
 
+#region 03C. INTERFACE METRICS & GRAPHING (POLLING-AWARE)
+function Invoke-GetInterfaceMetrics {
+    param($Body)
+
+    $rawIds = if ($Body -and $Body.interfaceIds) { @($Body.interfaceIds) } else { @() }
+    $ids    = @($rawIds | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 } | Select-Object -Unique | Select-Object -First 25)
+    if ($ids.Count -eq 0) {
+        return @{ ok = $false; error = "Provide at least one valid InterfaceID to graph." }
+    }
+
+    $minutes = if ($Body -and $Body.minutes) { [int]$Body.minutes } else { 4320 }
+    $minutes = [Math]::Max(15, [Math]::Min($minutes, 525600))
+
+    $metric = if ($Body -and $Body.metric) { ([string]$Body.metric).Trim().ToLowerInvariant() } else { "bandwidth" }
+    if ($metric -notin @("bandwidth", "utilization", "errors", "discards", "packets")) {
+        $metric = "bandwidth"
+    }
+
+    $idCsv = ($ids -join ",")
+    $conn  = Get-SwHubActiveSwis
+    $sw    = [System.Diagnostics.Stopwatch]::StartNew()
+
+    # 1. Fetch live polling cadence (StatCollection) and metadata for each interface
+    $metaSwql = @"
+SELECT
+    I.InterfaceID,
+    I.NodeID,
+    N.Caption AS [Node],
+    I.Caption,
+    I.Alias,
+    I.InBandwidth,
+    I.OutBandwidth,
+    I.StatCollection
+FROM Orion.NPM.Interfaces AS I
+INNER JOIN Orion.Nodes AS N ON I.NodeID = N.NodeID
+WHERE I.InterfaceID IN ($idCsv)
+"@
+    $metaRows = @(Get-SwisData -SwisConnection $conn.Swis -Query $metaSwql)
+    $metaMap  = @{}
+    foreach ($m in $metaRows) {
+        $idKey = [string]([int]$m.InterfaceID)
+        $pollMin = if ($null -ne $m.StatCollection -and [int]$m.StatCollection -gt 0) { [int]$m.StatCollection } else { 9 }
+        $metaMap[$idKey] = [ordered]@{
+            interfaceId    = [int]$m.InterfaceID
+            nodeId         = [int]$m.NodeID
+            node           = [string]$m.Node
+            caption        = [string]$m.Caption
+            alias          = if ($m.Alias) { [string]$m.Alias } else { "" }
+            inBandwidth    = if ($null -ne $m.InBandwidth) { [double]$m.InBandwidth } else { 0 }
+            outBandwidth   = if ($null -ne $m.OutBandwidth) { [double]$m.OutBandwidth } else { 0 }
+            statCollection = $pollMin
+            points         = [System.Collections.Generic.List[object]]::new()
+        }
+    }
+
+    # 2. Query metric time-series (UTC DateTime converted cleanly to epoch ms)
+    $dataSwql = switch ($metric) {
+        "bandwidth" {
+            @"
+SELECT T.InterfaceID, T.DateTime, T.InAveragebps, T.OutAveragebps, T.InMaxbps, T.OutMaxbps
+FROM Orion.NPM.InterfaceTraffic AS T
+WHERE T.InterfaceID IN ($idCsv)
+  AND T.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY T.DateTime ASC
+"@
+        }
+        "utilization" {
+            @"
+SELECT T.InterfaceID, T.DateTime, T.InPercentUtil, T.OutPercentUtil
+FROM Orion.NPM.InterfaceTraffic AS T
+WHERE T.InterfaceID IN ($idCsv)
+  AND T.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY T.DateTime ASC
+"@
+        }
+        "packets" {
+            @"
+SELECT T.InterfaceID, T.DateTime, T.InTotalPkts, T.OutTotalPkts, T.InUcastPkts, T.OutUcastPkts
+FROM Orion.NPM.InterfaceTraffic AS T
+WHERE T.InterfaceID IN ($idCsv)
+  AND T.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY T.DateTime ASC
+"@
+        }
+        "errors" {
+            @"
+SELECT E.InterfaceID, E.DateTime, E.InErrors, E.OutErrors, E.CRCAlignErrors, E.LateCollisions
+FROM Orion.NPM.InterfaceErrors AS E
+WHERE E.InterfaceID IN ($idCsv)
+  AND E.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY E.DateTime ASC
+"@
+        }
+        "discards" {
+            @"
+SELECT E.InterfaceID, E.DateTime, E.InDiscards, E.OutDiscards
+FROM Orion.NPM.InterfaceErrors AS E
+WHERE E.InterfaceID IN ($idCsv)
+  AND E.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY E.DateTime ASC
+"@
+        }
+    }
+
+    $dataRows = @(Get-SwisData -SwisConnection $conn.Swis -Query $dataSwql)
+    $utcEpoch = [datetime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+
+    $numOrNull = {
+        param($v)
+        if ($null -eq $v -or $v -is [System.DBNull]) { return $null }
+        return [double]$v
+    }
+
+    foreach ($r in $dataRows) {
+        $idKey = [string]([int]$r.InterfaceID)
+        if (-not $metaMap.ContainsKey($idKey) -or $null -eq $r.DateTime) { continue }
+
+        $dtUtc = [datetime]::SpecifyKind([datetime]$r.DateTime, [DateTimeKind]::Utc)
+        $tsMs  = [long][Math]::Floor(($dtUtc - $utcEpoch).TotalMilliseconds)
+
+        $tuple = switch ($metric) {
+            "bandwidth" {
+                @($tsMs, (& $numOrNull $r.InAveragebps), (& $numOrNull $r.OutAveragebps), (& $numOrNull $r.InMaxbps), (& $numOrNull $r.OutMaxbps))
+            }
+            "utilization" {
+                @($tsMs, (& $numOrNull $r.InPercentUtil), (& $numOrNull $r.OutPercentUtil))
+            }
+            "packets" {
+                @($tsMs, (& $numOrNull $r.InTotalPkts), (& $numOrNull $r.OutTotalPkts), (& $numOrNull $r.InUcastPkts), (& $numOrNull $r.OutUcastPkts))
+            }
+            "errors" {
+                @($tsMs, (& $numOrNull $r.InErrors), (& $numOrNull $r.OutErrors), (& $numOrNull $r.CRCAlignErrors), (& $numOrNull $r.LateCollisions))
+            }
+            "discards" {
+                @($tsMs, (& $numOrNull $r.InDiscards), (& $numOrNull $r.OutDiscards))
+            }
+        }
+        $metaMap[$idKey].points.Add($tuple)
+    }
+
+    $seriesList = [System.Collections.Generic.List[object]]::new()
+    foreach ($id in $ids) {
+        $idKey = [string]$id
+        if ($metaMap.ContainsKey($idKey)) {
+            $entry = $metaMap[$idKey]
+            $seriesList.Add([PSCustomObject]@{
+                interfaceId    = $entry.interfaceId
+                nodeId         = $entry.nodeId
+                node           = $entry.node
+                caption        = $entry.caption
+                alias          = $entry.alias
+                inBandwidth    = $entry.inBandwidth
+                outBandwidth   = $entry.outBandwidth
+                statCollection = $entry.statCollection
+                pointCount     = $entry.points.Count
+                points         = @($entry.points)
+            })
+        }
+    }
+
+    $sw.Stop()
+    return @{
+        ok         = $true
+        server     = $conn.TargetServer
+        metric     = $metric
+        minutes    = $minutes
+        elapsedMs  = [int]$sw.ElapsedMilliseconds
+        interfaces = @($seriesList)
+    }
+}
+#endregion 03C. INTERFACE METRICS & GRAPHING (POLLING-AWARE)
+
 #region 04. API ROUTE DISPATCHER
 function Invoke-RequestRouter {
     param([Parameter(Mandatory)] $Context)
@@ -499,7 +667,7 @@ function Invoke-RequestRouter {
             }
             return
         }
-        
+
         # API: Dynamic Custom Property Schema (Read-Only)
         if ($method -eq "GET" -and $path -eq "/api/cp/schema") {
             $entity = if ($req.QueryString["entity"]) { $req.QueryString["entity"] } else { "Interfaces" }
@@ -521,7 +689,14 @@ function Invoke-RequestRouter {
             Send-JsonResponse -Response $res -Payload (Invoke-SearchInterfacesQuery -Body $body)
             return
         }
-        
+
+        # API: Polling-Aware Interface Time-Series Metrics for Graphing
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/metrics") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-GetInterfaceMetrics -Body $body)
+            return
+        }
+
         # API: Log List & Single Log Reader
         if ($method -eq "GET" -and $path -eq "/api/logs") {
             $requestedFile = $req.QueryString["file"]
@@ -565,12 +740,12 @@ $listener.Prefixes.Add($prefix)
 try {
     $listener.Start()
     Write-Host ""
-    Write-Host "==============================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.2 - M2)" -ForegroundColor Yellow
+    Write-Host "=================================================================" -ForegroundColor DarkYellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.3 - M3A+)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray
-    Write-Host "==============================================================" -ForegroundColor DarkYellow
+    Write-Host "=================================================================" -ForegroundColor DarkYellow
     Write-Host ""
 
     if ($OpenBrowser) { Start-Process $prefix }

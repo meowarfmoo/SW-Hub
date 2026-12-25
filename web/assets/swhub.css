@@ -1013,3 +1013,243 @@ code {
   color: var(--sw-muted);
 }
 /* #endregion 12. MODULE INFO & CREDITS MODAL */
+
+/* #region 13. INTERFACE SEARCH GRAPHING (INLINE & GRID) */
+.ifs-graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--sw-border);
+  border-left: 4px solid #0073ae;
+  border-radius: 4px;
+}
+
+.ifs-graph-bar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ifs-graph-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.ifs-graph-select {
+  padding: 4px 8px;
+  font-size: 12px;
+  border: 1px solid var(--sw-border);
+  border-radius: 3px;
+  background: #ffffff;
+  color: #1e293b;
+}
+
+.btn-row-graph {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 3px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0369a1;
+  cursor: pointer;
+}
+
+.btn-row-graph:hover,
+.btn-row-graph.active {
+  background: #0073ae;
+  border-color: #0073ae;
+  color: #ffffff;
+}
+
+.ifs-inline-chart-row td {
+  background: #f8fafc !important;
+  padding: 10px 14px !important;
+}
+
+.ifs-inline-chart-box {
+  background: #ffffff;
+  border: 1px solid var(--sw-border);
+  border-radius: 4px;
+  padding: 10px 12px;
+}
+
+.ifs-graph-grid-panel {
+  margin-bottom: 12px;
+  padding: 12px;
+  background: #f1f5f9;
+  border: 1px solid var(--sw-border);
+  border-radius: 5px;
+}
+
+.ifs-graph-grid-panel.hidden {
+  display: none;
+}
+
+.ifs-grid-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.ifs-grid-sub {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--sw-muted);
+}
+
+.ifs-grid-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+  gap: 12px;
+}
+
+.ifs-graph-card {
+  background: #ffffff;
+  border: 1px solid var(--sw-border);
+  border-radius: 4px;
+  padding: 10px 12px;
+}
+
+.ifs-graph-card-combined {
+  margin-bottom: 12px;
+  border-top: 3px solid var(--sw-orange);
+}
+
+.ifs-graph-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  color: var(--sw-nav-bg);
+}
+
+.ifs-graph-card-sub {
+  font-size: 11.5px;
+  color: var(--sw-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swhub-chart-wrap {
+  position: relative;
+}
+
+.swhub-chart-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+}
+
+.swhub-chart-pill {
+  background: #eff6ff;
+  color: #1e40af;
+  border: 1px solid #bfdbfe;
+  border-radius: 3px;
+  padding: 1px 6px;
+  font-weight: 600;
+}
+
+.swhub-chart-stats {
+  margin-left: auto;
+  color: #475569;
+  font-weight: 600;
+}
+
+.swhub-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.swhub-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 3px;
+  color: #334155;
+  cursor: pointer;
+}
+
+.swhub-legend-btn.is-hidden {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.swhub-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.swhub-chart-stage {
+  width: 100%;
+  min-height: 120px;
+}
+
+.swhub-chart-loading,
+.swhub-chart-empty {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--sw-muted);
+}
+
+.swhub-chart-tooltip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 25;
+  min-width: 155px;
+  background: rgba(15, 23, 42, 0.94);
+  color: #f8fafc;
+  border-radius: 4px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.28);
+}
+
+.swhub-chart-tooltip.hidden {
+  display: none;
+}
+
+.swhub-tip-time {
+  font-weight: 700;
+  color: #fbbf24;
+  margin-bottom: 3px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  padding-bottom: 2px;
+}
+
+.swhub-tip-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+/* #endregion 13. INTERFACE SEARCH GRAPHING (INLINE & GRID) */

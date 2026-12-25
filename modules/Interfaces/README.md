@@ -1,61 +1,60 @@
-# /modules/Interfaces - Interface Management Modules
+# modules/Interfaces
 
-## Shared Filter Syntax (Both Modules)
+> *"I find your lack of interface descriptions disturbing."*
 
-Caption, Vendor, Model, and Firmware fields all use `ConvertTo-SwqlFilterClause` from `core\SwHub.Core.psm1`:
-* **Boolean logic:** `%node-01% OR %node-02%`, `core AND NOT lab`
-* **Starts / Ends with:** `^r1-` (or `r1-%`), `-agg$` (or `%-agg`)
-* **Character ranges:** `node-11[0-9]` or `sw-[a-c][0-9]`
-* **Wildcards:** `%` or `*` (plain text without wildcards auto-matches as contains)
-* **Live dropdowns:** Vendor and Model/MachineType boxes offer live Orion values while still accepting typed patterns.
+This folder houses the interface management modules for **SW-Hub**. Every script here can be driven either through the local Web Console (`Start-SwHubWeb.ps1`) or directly from PowerShell CLI.
 
 ---
 
-## 1. `Discover-UpInterfaces.ps1` (v1.2.1)
+## Modules in This Folder
 
-Discovers **unmonitored** interfaces on **Up SNMP nodes (`Status = 1`)** and adds **only** those that are operationally useful. Down/Unmanaged nodes are skipped automatically so discovery never stalls or crashes on unreachable gear.
-
-### Filtering Rules (What Passes vs. What Gets Skipped)
-
-An interface is included **only** when all four conditions are true:
-1. **Unmonitored:** `InterfaceID -eq 0` (not already in Orion).
-2. **Admin Up & Oper Up:** `ifAdminStatus -eq 1` and `ifOperStatus -eq 1`.
-3. **Real Description Present:** Caption contains a description after `·` or `-`.
-4. **Not Virtual / Fallback Noise:** Automatically rejects Cisco virtual sub-layers (`-mpls layer`, `-802.1Q`, `unrouted VLAN`) and bare port-abbreviation fallbacks (e.g., `TenGigabitEthernet1/1/1 - Te1/1/1`).
-
-### Web Console Workflow
-
-1. Open **Discover & Add Up/Up Interfaces** from the left sidebar.
-2. Enter at least one node filter and click **Run Dry-Run Discovery**.
-3. Sort/filter the preview table, select rows (click or `Shift+Click`), and click **Commit Selected**.
-4. Committed rows flip in place to **`ADDED`** (green) and log to `logs\Discover-UpInterfaces_YYYY-MM-DD.log`.
-
-### CLI Examples
-
-```powershell
-# Safe Dry-Run preview (default - makes zero changes)
-.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "node-11[0-9]"
-
-# Boolean filter across multiple nodes
-.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%node-01% OR %node-02%"
-
-# Live Commit
-.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "%my-node%" -Commit
-```
+| Script | Status | Purpose |
+|---|---|---|
+| `Discover-UpInterfaces.ps1` | **Active** | Dry-Run SNMP discovery for Up/Up unmonitored interfaces with descriptions, plus selective commit with default pollers. |
+| `Search-Interfaces.ps1` | **Active** | Live Interface & Custom Property Explorer using Orion's live CP schema/values and Boolean/range SWQL filters. |
+| `Remove-Interfaces.ps1` | **Preview (`v0.1.0-preview`)** | Planned metric-driven interface cleanup (Down duration, zero-traffic windows, blank descriptions, CPs) with pre-delete audit snapshots. |
 
 ---
 
-## 2. `Search-Interfaces.ps1` (v1.0.1)
+## Visual Walkthrough
 
-**Read-only** monitored interface explorer (`Orion.NPM.Interfaces`) with live, dynamic Interface Custom Property discovery and stacked CP filtering.
+<details open>
+  <summary><strong>1. Up/Up Interface Discovery (Dry-Run Preview)</strong></summary>
+  <br />
+  <p>Filters target Up SNMP nodes using Boolean logic (<code>AND</code>/<code>OR</code>), wildcards (<code>%</code>), and ranges (<code>node-11[0-9]</code>) before listing unmonitored Up/Up interfaces.</p>
+  <img src="../../docs/images/interface-discovery-dryrun.png" alt="Interface Discovery Dry-Run Preview" width="100%" />
+</details>
 
-### Features
-* **Always Live Schema:** Queries `Orion.CustomProperty` strictly for `Orion.NPM.InterfacesCustomProperties`. Newly created Interface CPs or newly added values appear immediately after clicking **Refresh CP Schema** (no code changes needed).
-* **Stacked CP Filter Chips:** Combine multiple Interface CP filters using `Contains / LIKE`, `Equals`, `Is Blank / Null`, or `Is Not Blank`, with live value autocomplete.
-* **Dynamic Columns:** Pick which Interface CP columns to display; any CP you filter on is included automatically.
+<details>
+  <summary><strong>2. Selective Commit (Add Selected Interfaces)</strong></summary>
+  <br />
+  <p>Select individual rows or use <code>Shift+Click</code> ranges to commit only the interfaces you want added to Orion.</p>
+  <img src="../../docs/images/interface-discovery-dryrun-add.png" alt="Interface Discovery Selective Commit" width="100%" />
+</details>
 
-### CLI Example
+<details>
+  <summary><strong>3. Interface & Custom Property Explorer</strong></summary>
+  <br />
+  <p>Dynamically pulls Interface Custom Properties and live values straight from Orion so new CPs show up automatically with zero code edits.</p>
+  <img src="../../docs/images/interface-explorer-cp.png" alt="Interface and Custom Property Explorer" width="100%" />
+</details>
+
+<!-- FUTURE SCREENSHOT SLOT
+<details>
+  <summary><strong>4. Polling-Aware Interface Graphs</strong></summary>
+  <br />
+  <img src="../../docs/images/interface-graphs.png" alt="Interface Bandwidth Graphs" width="100%" />
+</details>
+-->
+
+---
+
+## Quick CLI Examples
 
 ```powershell
-.\modules\Interfaces\Search-Interfaces.ps1 -NodeCaptionLike "%core%" -StatusFilter Up -IncludeCpFields @("Area", "CircuitType")
+# Dry-Run discovery on matching Cisco nodes (no changes made to Orion)
+.\modules\Interfaces\Discover-UpInterfaces.ps1 -CaptionLike "r1-*" -Vendor "Cisco"
+
+# Query monitored interfaces with live Custom Properties
+.\modules\Interfaces\Search-Interfaces.ps1 -NodeCaptionLike "core-*" -MaxRows 100
 ```

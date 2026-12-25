@@ -2,6 +2,11 @@
 #HUB_META_CATEGORY: Interfaces
 #HUB_META_VERSION: 1.2.1
 #HUB_META_DESC: Discovers unmonitored interfaces on Up SNMP node(s) and adds ONLY those that are Up/Up AND have an actual interface description.
+#HUB_META_AUTHOR: wluther
+#HUB_META_THWACK: https://thwack.solarwinds.com/members/wluther
+#HUB_META_GITHUB: https://github.com/meowarfmoo/SW-Hub
+#HUB_META_UPDATED: 2026-12-25
+#HUB_META_CREDITS: Conceived by wluther; co-piloted with G3-M1N1.
 
 # ==============================================================================
 # modules/Interfaces/Discover-UpInterfaces.ps1

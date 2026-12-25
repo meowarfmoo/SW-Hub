@@ -140,20 +140,32 @@ function Get-SwHubModules {
     if (-not (Test-Path $ModulesRoot)) { return @() }
 
     Get-ChildItem -Path $ModulesRoot -Filter "*.ps1" -Recurse -File | ForEach-Object {
-        $head      = Get-Content $_.FullName -TotalCount 12
+        $head      = Get-Content $_.FullName -TotalCount 30
         $nameMatch = $head | Select-String '^#HUB_META_NAME:\s*(.+)$'
         if ($nameMatch) {
-            $catMatch  = $head | Select-String '^#HUB_META_CATEGORY:\s*(.+)$'
-            $verMatch  = $head | Select-String '^#HUB_META_VERSION:\s*(.+)$'
-            $descMatch = $head | Select-String '^#HUB_META_DESC:\s*(.+)$'
+            $catMatch     = $head | Select-String '^#HUB_META_CATEGORY:\s*(.+)$'
+            $verMatch     = $head | Select-String '^#HUB_META_VERSION:\s*(.+)$'
+            $descMatch    = $head | Select-String '^#HUB_META_DESC:\s*(.+)$'
+            $authorMatch  = $head | Select-String '^#HUB_META_AUTHOR:\s*(.+)$'
+            $thwackMatch  = $head | Select-String '^#HUB_META_THWACK:\s*(.+)$'
+            $githubMatch  = $head | Select-String '^#HUB_META_GITHUB:\s*(.+)$'
+            $emailMatch   = $head | Select-String '^#HUB_META_EMAIL:\s*(.+)$'
+            $updatedMatch = $head | Select-String '^#HUB_META_UPDATED:\s*(.+)$'
+            $creditsMatch = $head | Select-String '^#HUB_META_CREDITS:\s*(.+)$'
 
             $relPath   = $_.FullName.Substring($HubRoot.Length + 1).Replace('\', '/')
             $found.Add([PSCustomObject]@{
                 id           = ($_.BaseName -replace '[^A-Za-z0-9_-]', '-').ToLowerInvariant()
                 name         = $nameMatch.Matches.Groups[1].Value.Trim()
-                category     = if ($catMatch)  { $catMatch.Matches.Groups[1].Value.Trim() }  else { $_.Directory.Name }
-                version      = if ($verMatch)  { $verMatch.Matches.Groups[1].Value.Trim() }  else { "1.0" }
-                description  = if ($descMatch) { $descMatch.Matches.Groups[1].Value.Trim() } else { "" }
+                category     = if ($catMatch)     { $catMatch.Matches.Groups[1].Value.Trim() }     else { $_.Directory.Name }
+                version      = if ($verMatch)     { $verMatch.Matches.Groups[1].Value.Trim() }     else { "1.0" }
+                description  = if ($descMatch)    { $descMatch.Matches.Groups[1].Value.Trim() }    else { "" }
+                author       = if ($authorMatch)  { $authorMatch.Matches.Groups[1].Value.Trim() }  else { "" }
+                thwack       = if ($thwackMatch)  { $thwackMatch.Matches.Groups[1].Value.Trim() }  else { "" }
+                github       = if ($githubMatch)  { $githubMatch.Matches.Groups[1].Value.Trim() }  else { "" }
+                email        = if ($emailMatch)   { $emailMatch.Matches.Groups[1].Value.Trim() }   else { "" }
+                updated      = if ($updatedMatch) { $updatedMatch.Matches.Groups[1].Value.Trim() } else { "" }
+                credits      = if ($creditsMatch) { $creditsMatch.Matches.Groups[1].Value.Trim() } else { "" }
                 fileName     = $_.Name
                 relativePath = $relPath
                 lastWrite    = $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm")

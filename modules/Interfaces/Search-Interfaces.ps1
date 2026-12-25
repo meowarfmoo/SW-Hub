@@ -2,6 +2,11 @@
 #HUB_META_CATEGORY: Interfaces
 #HUB_META_VERSION: 1.0.1
 #HUB_META_DESC: Read-only monitored interface explorer with live, dynamic Interface Custom Property discovery and stacked CP filtering.
+#HUB_META_AUTHOR: wluther
+#HUB_META_THWACK: https://thwack.solarwinds.com/members/wluther
+#HUB_META_GITHUB: https://github.com/meowarfmoo/SW-Hub
+#HUB_META_UPDATED: 2026-12-25
+#HUB_META_CREDITS: Conceived by wluther; co-piloted with G3-M1N1.
 
 # ==============================================================================
 # modules/Interfaces/Search-Interfaces.ps1

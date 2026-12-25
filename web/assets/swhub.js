@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M3A).
+// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M3A+).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -50,6 +50,18 @@ function setTextIfExists(id, text) {
   const el = document.getElementById(id);
   if (el) el.textContent = text;
 }
+
+function formatMetaLink(val, type = 'url') {
+  const clean = String(val || '').trim();
+  if (!clean) return '<span class="credits-empty">Not specified</span>';
+  if (type === 'email') {
+    return `<a class="credits-link" href="mailto:${escHtml(clean)}">${escHtml(clean)}</a>`;
+  }
+  if (/^https?:\/\//i.test(clean)) {
+    return `<a class="credits-link" href="${escHtml(clean)}" target="_blank" rel="noopener noreferrer">${escHtml(clean)}</a>`;
+  }
+  return `<span>${escHtml(clean)}</span>`;
+}
 // #endregion 02. STATE & UTILITIES
 
 // #region 03. CORE HUB UI CONTROLLER
@@ -89,6 +101,94 @@ const SwHubUI = {
     if (viewName === 'logs') this.loadLogs();
   },
 
+  ensureCreditsControls() {
+    const verEl = document.getElementById('mod-stage-version');
+    if (verEl && !document.getElementById('btn-mod-credits')) {
+      const btn = document.createElement('button');
+      btn.id = 'btn-mod-credits';
+      btn.type = 'button';
+      btn.className = 'btn-credits-trigger';
+      btn.textContent = 'Info / Credits';
+      btn.title = 'View module author, version, links, and attribution';
+      btn.addEventListener('click', () => this.openCreditsModal());
+      verEl.insertAdjacentElement('afterend', btn);
+    }
+
+    if (!document.getElementById('credits-modal')) {
+      const modal = document.createElement('div');
+      modal.id = 'credits-modal';
+      modal.className = 'credits-modal-backdrop hidden';
+      modal.innerHTML = `
+        <div class="credits-modal-card" role="dialog" aria-modal="true" aria-labelledby="credits-modal-title">
+          <div class="credits-modal-header">
+            <div>
+              <div class="credits-modal-kicker" id="credits-modal-cat">MODULE</div>
+              <h3 class="credits-modal-title" id="credits-modal-title">Module Info &amp; Credits</h3>
+            </div>
+            <button type="button" class="credits-close-btn" onclick="SwHubUI.closeCreditsModal()" title="Close">&times;</button>
+          </div>
+          <div class="credits-modal-body" id="credits-modal-body"></div>
+          <div class="credits-modal-footer">
+            <span class="credits-footer-note">Powered by <code>#HUB_META_*</code> header auto-discovery</span>
+            <button type="button" class="btn-secondary" onclick="SwHubUI.closeCreditsModal()">Close</button>
+          </div>
+        </div>
+      `;
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) this.closeCreditsModal();
+      });
+      document.body.appendChild(modal);
+    }
+  },
+
+  openCreditsModal() {
+    const mod = SwHubState.activeModule;
+    if (!mod) return;
+    this.ensureCreditsControls();
+
+    setTextIfExists('credits-modal-cat', `${mod.category || 'Module'} • v${mod.version || '0.0.0'}`);
+    setTextIfExists('credits-modal-title', mod.name || 'Module Info');
+
+    const body = document.getElementById('credits-modal-body');
+    const authorHtml  = mod.author  ? `<strong>${escHtml(mod.author)}</strong>` : '<span class="credits-empty">Not specified</span>';
+    const updatedHtml = mod.updated ? escHtml(mod.updated) : '<span class="credits-empty">Not specified</span>';
+    const creditsHtml = mod.credits ? escHtml(mod.credits) : '<span class="credits-empty">No additional credits listed in header.</span>';
+
+    body.innerHTML = `
+      <p class="credits-desc">${escHtml(mod.description || 'No description provided.')}</p>
+      <div class="credits-grid">
+        <div class="credits-row"><span class="credits-label">Author</span><span class="credits-val">${authorHtml}</span></div>
+        <div class="credits-row"><span class="credits-label">Version</span><span class="credits-val mono-cell">v${escHtml(mod.version || '0.0.0')}</span></div>
+        <div class="credits-row"><span class="credits-label">Last Updated</span><span class="credits-val">${updatedHtml}</span></div>
+        <div class="credits-row"><span class="credits-label">Source File</span><span class="credits-val mono-cell">${escHtml(mod.relativePath || mod.fileName || '')}</span></div>
+        <div class="credits-row"><span class="credits-label">THWACK</span><span class="credits-val">${formatMetaLink(mod.thwack, 'url')}</span></div>
+        <div class="credits-row"><span class="credits-label">GitHub / URL</span><span class="credits-val">${formatMetaLink(mod.github, 'url')}</span></div>
+        <div class="credits-row"><span class="credits-label">Email</span><span class="credits-val">${formatMetaLink(mod.email, 'email')}</span></div>
+        <div class="credits-row"><span class="credits-label">Credits</span><span class="credits-val">${creditsHtml}</span></div>
+      </div>
+      <details class="credits-template-box">
+        <summary>Sharing your own module? Optional <code>#HUB_META_*</code> header template</summary>
+        <pre class="credits-pre">#HUB_META_NAME: My Custom Module
+#HUB_META_CATEGORY: Interfaces
+#HUB_META_VERSION: 1.0.0
+#HUB_META_DESC: Short description of what this module does.
+#HUB_META_AUTHOR: your-handle
+#HUB_META_THWACK: https://thwack.solarwinds.com/members/your-handle
+#HUB_META_GITHUB: https://github.com/your-user/your-repo
+#HUB_META_EMAIL: optional@example.com
+#HUB_META_UPDATED: 2026-12-25
+#HUB_META_CREDITS: Inspired by the THWACK community.</pre>
+      </details>
+    `;
+
+    document.getElementById('credits-modal').classList.remove('hidden');
+  },
+
+  closeCreditsModal() {
+    const modal = document.getElementById('credits-modal');
+    if (modal) modal.classList.add('hidden');
+  },
+
   openModule(moduleId) {
     const mod = SwHubState.modules.find(m => m.id === moduleId);
     if (!mod) return;
@@ -100,6 +200,8 @@ const SwHubUI = {
     setTextIfExists('mod-stage-version', `v${mod.version}`);
     setTextIfExists('mod-stage-path', mod.relativePath);
     setTextIfExists('mod-stage-file', mod.fileName);
+
+    this.ensureCreditsControls();
 
     // Route to custom interactive stage if built; otherwise fall back to generic/preview stage.
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
@@ -277,6 +379,7 @@ const SwHubUI = {
       const cardTag = isPreview
         ? '<span class="sw-tag sw-tag-neutral">COMING SOON</span>'
         : `<span class="sw-tag sw-tag-blue">v${escHtml(m.version)}</span>`;
+      const authorMeta = m.author ? `<span class="module-card-author">by ${escHtml(m.author)}</span>` : '';
       return `
         <div class="module-card" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
           <div class="module-card-top">
@@ -285,7 +388,7 @@ const SwHubUI = {
           </div>
           <div class="module-card-desc">${escHtml(m.description || 'No description provided.')}</div>
           <div class="module-card-meta">
-            <span>${escHtml(m.category)}</span>
+            <span>${escHtml(m.category)} ${authorMeta}</span>
             <span>${escHtml(m.fileName)}</span>
           </div>
         </div>`;
@@ -951,7 +1054,12 @@ const IfSearchUI = {
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {
-  SwHubUI.log('Initializing SW-Hub Web Console (M3A)...');
+  SwHubUI.log('Initializing SW-Hub Web Console...');
+
+  // Close Info/Credits modal on Escape
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') SwHubUI.closeCreditsModal();
+  });
 
   // Press Enter inside any Discovery filter box to trigger Dry-Run Scan
   ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware'].forEach(id => {

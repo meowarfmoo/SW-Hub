@@ -128,4 +128,4 @@ C:\Dev\SW-Hub\
 
 ---
 
-*Built by a SolarWinds MVP who tried to give up tinkering, and failed spectacularly.*
+*Conceived by a SolarWinds MVP who tried to give up tinkering and failed spectacularly, and co-piloted into existence with **G3-M1N1** (an over-caffeinated AI astromech droid who handled the heavy typing while the human supplied the ideas, legacy scripts, and chaos).*

@@ -45,6 +45,11 @@ function escHtml(val) {
 function nowStamp() {
   return new Date().toLocaleTimeString('en-US', { hour12: false });
 }
+
+function setTextIfExists(id, text) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = text;
+}
 // #endregion 02. STATE & UTILITIES
 
 // #region 03. CORE HUB UI CONTROLLER
@@ -89,14 +94,14 @@ const SwHubUI = {
     if (!mod) return;
     SwHubState.activeModule = mod;
 
-    document.getElementById('mod-stage-cat').textContent = mod.category;
-    document.getElementById('mod-stage-title').textContent = mod.name;
-    document.getElementById('mod-stage-desc').textContent = mod.description || 'No description provided.';
-    document.getElementById('mod-stage-version').textContent = `v${mod.version}`;
-    document.getElementById('mod-stage-path').textContent = mod.relativePath;
-    document.getElementById('mod-stage-file').textContent = mod.fileName;
+    setTextIfExists('mod-stage-cat', mod.category);
+    setTextIfExists('mod-stage-title', mod.name);
+    setTextIfExists('mod-stage-desc', mod.description || 'No description provided.');
+    setTextIfExists('mod-stage-version', `v${mod.version}`);
+    setTextIfExists('mod-stage-path', mod.relativePath);
+    setTextIfExists('mod-stage-file', mod.fileName);
 
-    // Route to custom interactive stage if built; otherwise fall back to generic stage.
+    // Route to custom interactive stage if built; otherwise fall back to generic/preview stage.
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
     const isSearchIf   = (mod.id === 'search-interfaces');
     document.getElementById('stage-discover-interfaces').classList.toggle('hidden', !isDiscoverIf);
@@ -105,6 +110,22 @@ const SwHubUI = {
 
     if (isSearchIf) {
       IfSearchUI.ensureSchemaLoaded();
+    }
+
+    if (!isDiscoverIf && !isSearchIf) {
+      const isPreview = /preview/i.test(mod.version || '');
+      setTextIfExists('generic-status-tag', isPreview ? 'COMING SOON (PREVIEW)' : 'CLI / CUSTOM MODULE');
+      setTextIfExists('generic-file-path', mod.relativePath || '');
+      setTextIfExists(
+        'generic-banner-title',
+        isPreview
+          ? `${mod.name} is under construction.`
+          : `${mod.name} does not have a custom Web UI stage yet.`
+      );
+      setTextIfExists(
+        'generic-banner-desc',
+        mod.description || 'This module is registered via #HUB_META_* headers and is queued for interactive Web UI support.'
+      );
     }
 
     document.querySelectorAll('.sw-view').forEach(v => v.classList.remove('active'));
@@ -237,26 +258,38 @@ const SwHubUI = {
     });
 
     sidebarEl.innerHTML = Object.keys(grouped).sort().map(cat => {
-      const buttons = grouped[cat].map(m => `
-        <button class="nav-item" data-module-id="${escHtml(m.id)}" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
-          <span class="nav-label">${escHtml(m.name)}</span>
-          <span class="nav-badge">v${escHtml(m.version)}</span>
-        </button>`).join('');
+      const buttons = grouped[cat].map(m => {
+        const isPreview = /preview/i.test(m.version || '');
+        const badgeHtml = isPreview
+          ? '<span class="nav-badge nav-badge-preview">SOON</span>'
+          : `<span class="nav-badge">v${escHtml(m.version)}</span>`;
+        return `
+          <button class="nav-item" data-module-id="${escHtml(m.id)}" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
+            <span class="nav-label">${escHtml(m.name)}</span>
+            ${badgeHtml}
+          </button>`;
+      }).join('');
       return `<div class="sidebar-cat-label">${escHtml(cat)}</div>${buttons}`;
     }).join('');
 
-    gridEl.innerHTML = SwHubState.modules.map(m => `
-      <div class="module-card" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
-        <div class="module-card-top">
-          <span class="module-card-title">${escHtml(m.name)}</span>
-          <span class="sw-tag sw-tag-blue">v${escHtml(m.version)}</span>
-        </div>
-        <div class="module-card-desc">${escHtml(m.description || 'No description provided.')}</div>
-        <div class="module-card-meta">
-          <span>${escHtml(m.category)}</span>
-          <span>${escHtml(m.fileName)}</span>
-        </div>
-      </div>`).join('');
+    gridEl.innerHTML = SwHubState.modules.map(m => {
+      const isPreview = /preview/i.test(m.version || '');
+      const cardTag = isPreview
+        ? '<span class="sw-tag sw-tag-neutral">COMING SOON</span>'
+        : `<span class="sw-tag sw-tag-blue">v${escHtml(m.version)}</span>`;
+      return `
+        <div class="module-card" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
+          <div class="module-card-top">
+            <span class="module-card-title">${escHtml(m.name)}</span>
+            ${cardTag}
+          </div>
+          <div class="module-card-desc">${escHtml(m.description || 'No description provided.')}</div>
+          <div class="module-card-meta">
+            <span>${escHtml(m.category)}</span>
+            <span>${escHtml(m.fileName)}</span>
+          </div>
+        </div>`;
+    }).join('');
 
     this.log(`Scanned modules/: ${SwHubState.modules.length} module(s) registered.`, 'ok');
   },
@@ -274,7 +307,7 @@ const SwHubUI = {
       this.log(`Node lookups load skipped: ${err.message}`, 'warn');
     }
   },
-  
+
   async loadLogs() {
     const data = await SwHubApi.getJson('/api/logs');
     if (!data.ok) return;

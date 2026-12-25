@@ -328,24 +328,36 @@
             </div>
           </div>
         </div>
-        
-        <!-- GENERIC PLACEHOLDER STAGE (FOR FUTURE MODULES) -->
-        <div id="stage-generic" class="sw-panel hidden">
-          <div class="panel-header">
-            <h2>Generic Module Stage</h2>
-            <span class="sw-tag sw-tag-warn">M4 AUTO-FORM PENDING</span>
-          </div>
-          <div class="panel-body">
-            <div class="stage-callout">
-              <h3>Module Registered Successfully</h3>
-              <p>
-                <strong>SW-Hub</strong> discovered <code id="mod-stage-file">script.ps1</code> dynamically from disk.
-                In <strong>Milestone 4</strong>, generic dropped-in modules will auto-render input forms directly from their PowerShell parameter block.
-              </p>
+
+<!-- GENERIC / PLACEHOLDER STAGE (COMING SOON & COMMUNITY DROP-INS) -->
+        <div id="stage-generic" class="hidden">
+          <div class="sw-panel">
+            <div class="panel-header">
+              <div class="panel-header-left">
+                <h2>Module Status</h2>
+                <span class="sw-tag sw-tag-neutral" id="generic-status-tag">COMING SOON</span>
+              </div>
+              <div class="panel-header-right">
+                <span class="mono-cell" id="generic-file-path"></span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="placeholder-banner">
+                <div class="placeholder-title" id="generic-banner-title">This module is currently under construction.</div>
+                <p class="placeholder-copy" id="generic-banner-desc">
+                  This slot is wired into the SW-Hub plugin scanner to preview what is coming next on the roadmap.
+                  Nothing on your Orion server will be queried or modified from this page yet.
+                </p>
+                <div class="placeholder-tip">
+                  <strong>Want to build or drop in your own module?</strong>
+                  Any <code>.ps1</code> script placed under <code>modules/&lt;Category&gt;/</code> with
+                  <code>#HUB_META_NAME</code>, <code>#HUB_META_CATEGORY</code>, <code>#HUB_META_VERSION</code>, and
+                  <code>#HUB_META_DESC</code> headers in the top 12 lines will auto-register right here.
+                </div>
+              </div>
             </div>
           </div>
         </div>
-      </section>
       <!-- #endregion 02B. VIEW: MODULE STAGE -->
 
       <!-- #region 02C. VIEW: LOG VIEWER -->

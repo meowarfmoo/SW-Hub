@@ -1253,3 +1253,52 @@ code {
   margin-right: 5px;
 }
 /* #endregion 13. INTERFACE SEARCH GRAPHING (INLINE & GRID) */
+
+/* #region 14. EXPLORER TELEMETRY, COLLAPSIBLE FILTERS & HANDOFFS */
+.cp-builder-inner {
+  padding-top: 8px;
+}
+
+.ifs-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  cursor: pointer;
+  user-select: none;
+}
+
+.btn-handoff {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 4px;
+  border: 1px solid #d97706;
+  background: #fff7ed;
+  color: #b45309;
+  cursor: pointer;
+}
+
+.btn-handoff:hover:not(:disabled) {
+  background: #f99d1c;
+  border-color: #ea580c;
+  color: #ffffff;
+}
+
+.btn-handoff:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tel-warn-med {
+  color: #b45309;
+  font-weight: 700;
+}
+
+.tel-warn-high {
+  color: #dc2626;
+  font-weight: 700;
+}
+/* #endregion 14. EXPLORER TELEMETRY, COLLAPSIBLE FILTERS & HANDOFFS */

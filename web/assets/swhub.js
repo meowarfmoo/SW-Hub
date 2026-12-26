@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Shall we play a game?" - Frontend controller for SW-Hub (Track A - M3A+ Graphing).
+// "Avengers, assemble." - Frontend controller for SW-Hub (M3A+ Explorer & Handoffs).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -49,6 +49,15 @@ function nowStamp() {
 function setTextIfExists(id, text) {
   const el = document.getElementById(id);
   if (el) el.textContent = text;
+}
+
+function fmtBitsShort(val) {
+  if (window.SwHubCharts) return window.SwHubCharts.formatValue(val, 'bits');
+  const n = Number(val || 0);
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)} Gbps`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)} Mbps`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)} Kbps`;
+  return `${Math.round(n)} bps`;
 }
 
 function formatMetaLink(val, type = 'url') {
@@ -211,6 +220,7 @@ const SwHubUI = {
 
     if (isSearchIf) {
       IfSearchUI.ensureGraphControls();
+      IfSearchUI.renderTelemetryColumnPicker();
       IfSearchUI.ensureSchemaLoaded();
     }
 
@@ -494,6 +504,28 @@ const DiscoverUI = {
     this.renderTable();
   },
 
+  async receiveNodesHandoff(nodeNames, autoScan = true) {
+    const unique = Array.from(new Set(nodeNames.filter(Boolean)));
+    if (unique.length === 0) return;
+
+    // Exact-anchor Boolean OR expression so only the handed-off nodes are targeted
+    const expr = unique.map(n => `^${n}$`).join(' OR ');
+
+    ['disc-vendor', 'disc-model', 'disc-firmware', 'disc-table-filter'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    const capEl = document.getElementById('disc-caption');
+    if (capEl) capEl.value = expr;
+
+    SwHubUI.openModule('discover-upinterfaces');
+    SwHubUI.log(`Handoff received from Interface Explorer: ${unique.length} unique node(s) loaded into Discovery.`, 'ok');
+
+    if (autoScan) {
+      await this.runScan();
+    }
+  },
+
   async runScan() {
     const payload = {
       captionLike:  document.getElementById('disc-caption').value.trim(),
@@ -746,20 +778,34 @@ const DiscoverUI = {
 };
 // #endregion 04A. MODULE CONTROLLER - INTERFACE DISCOVERY (M2)
 
-// #region 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER + GRAPHING (M3A+)
+// #region 04B. MODULE CONTROLLER - INTERFACE EXPLORER, TELEMETRY & GRAPHING (M3A+)
+const TELEMETRY_COLUMN_DEFS = [
+  { key: 'Inbps',          label: 'Rx (Live)',     type: 'bits',  defaultOn: true },
+  { key: 'Outbps',         label: 'Tx (Live)',     type: 'bits',  defaultOn: true },
+  { key: 'InPercentUtil',  label: 'Rx Util %',     type: 'pct',   defaultOn: true },
+  { key: 'OutPercentUtil', label: 'Tx Util %',     type: 'pct',   defaultOn: true },
+  { key: 'StatCollection', label: 'Poll',          type: 'poll',  defaultOn: true },
+  { key: 'ErrorsThisHour', label: 'Err (1h)',      type: 'warn0', defaultOn: false },
+  { key: 'ErrorsToday',    label: 'Err (Today)',   type: 'warn0', defaultOn: false },
+  { key: 'DiscardsToday',  label: 'Disc (Today)',  type: 'warn0', defaultOn: false },
+  { key: 'InBandwidth',    label: 'Speed',         type: 'bits',  defaultOn: false },
+  { key: 'TypeDescription',label: 'Type',          type: 'text',  defaultOn: false }
+];
+
 const IfSearchUI = {
   schema: [],
   schemaLoaded: false,
   valuesCache: new Map(),
   cpFilters: [],
   selectedCpCols: new Set(),
+  selectedTelemetryCols: new Set(TELEMETRY_COLUMN_DEFS.filter(c => c.defaultOn).map(c => c.key)),
   rows: [],
   visibleRows: [],
   includedCpFields: [],
   sortField: 'Node',
   sortAsc: true,
 
-  // Graphing state
+  // Graphing & cross-module state
   selectedIfIds: new Set(),
   lastClickedIdx: null,
   expandedIfIds: new Set(),
@@ -767,6 +813,7 @@ const IfSearchUI = {
   graphMinutes: 4320,       // Default: 3 Days
   graphMetric: 'bandwidth',
   graphFitMode: 'auto',     // Default: Auto-Fit to StatCollection polling cadence
+  hideFlatlinedGraphs: false,
   metricCache: new Map(),
 
   ensureGraphControls() {
@@ -782,6 +829,9 @@ const IfSearchUI = {
       <div class="ifs-graph-bar-group">
         <button type="button" id="btn-ifs-graph-selected" class="btn-primary" disabled onclick="IfSearchUI.openGraphGrid()">
           Graph Selected (0)
+        </button>
+        <button type="button" id="btn-ifs-send-disc" class="btn-handoff" disabled onclick="IfSearchUI.sendSelectedNodesToDiscovery()" title="Jump to Interface Discovery with the unique nodes from your selected rows pre-populated">
+          Send to Discovery (0 nodes)
         </button>
         <button type="button" id="btn-ifs-clear-sel" class="btn-secondary" onclick="IfSearchUI.clearGraphSelection()">
           Clear Selection
@@ -818,6 +868,10 @@ const IfSearchUI = {
             <option value="60">1-Hour Buckets</option>
           </select>
         </label>
+        <label class="ifs-inline-toggle" title="In Graph Grid, hide interfaces whose peak traffic over the selected timeframe is under 1 Kbps (or zero for errors/discards/packets)">
+          <input type="checkbox" id="ifs-hide-flatlined" onchange="IfSearchUI.onHideFlatlinedChange(this)" />
+          <span>Hide Flatlined</span>
+        </label>
       </div>
     `;
 
@@ -838,6 +892,45 @@ const IfSearchUI = {
 
     tableWrap.parentNode.insertBefore(bar, tableWrap);
     tableWrap.parentNode.insertBefore(gridPanel, tableWrap);
+  },
+
+  renderTelemetryColumnPicker() {
+    const grid = document.getElementById('ifs-tel-col-grid');
+    if (!grid) return;
+    setTextIfExists('ifs-tel-col-count', this.selectedTelemetryCols.size);
+    grid.innerHTML = TELEMETRY_COLUMN_DEFS.map(c => {
+      const checked = this.selectedTelemetryCols.has(c.key) ? 'checked' : '';
+      return `
+        <label class="cp-col-item">
+          <input type="checkbox" value="${escHtml(c.key)}" ${checked} onchange="IfSearchUI.toggleTelemetryCol(this)" />
+          <span>${escHtml(c.label)}</span>
+        </label>`;
+    }).join('');
+  },
+
+  toggleTelemetryCol(el) {
+    if (el.checked) this.selectedTelemetryCols.add(el.value);
+    else this.selectedTelemetryCols.delete(el.value);
+    setTextIfExists('ifs-tel-col-count', this.selectedTelemetryCols.size);
+    this.renderTable();
+  },
+
+  selectAllTelemetryCols() {
+    TELEMETRY_COLUMN_DEFS.forEach(c => this.selectedTelemetryCols.add(c.key));
+    this.renderTelemetryColumnPicker();
+    this.renderTable();
+  },
+
+  resetDefaultTelemetryCols() {
+    this.selectedTelemetryCols = new Set(TELEMETRY_COLUMN_DEFS.filter(c => c.defaultOn).map(c => c.key));
+    this.renderTelemetryColumnPicker();
+    this.renderTable();
+  },
+
+  clearTelemetryCols() {
+    this.selectedTelemetryCols.clear();
+    this.renderTelemetryColumnPicker();
+    this.renderTable();
   },
 
   async ensureSchemaLoaded() {
@@ -987,6 +1080,7 @@ const IfSearchUI = {
   },
 
   renderCpChips() {
+    setTextIfExists('ifs-cp-filter-count', this.cpFilters.length);
     const container = document.getElementById('ifs-cp-chips');
     if (this.cpFilters.length === 0) {
       container.innerHTML = '';
@@ -1009,9 +1103,12 @@ const IfSearchUI = {
 
   clearAll() {
     ['ifs-node', 'ifs-caption', 'ifs-vendor', 'ifs-cp-val', 'ifs-table-filter'].forEach(id => {
-      document.getElementById(id).value = '';
+      const el = document.getElementById(id);
+      if (el) el.value = '';
     });
     document.getElementById('ifs-status').value = '';
+    const hideIdleEl = document.getElementById('ifs-hide-idle');
+    if (hideIdleEl) hideIdleEl.checked = false;
     this.cpFilters = [];
     this.rows = [];
     this.selectedIfIds.clear();
@@ -1028,13 +1125,16 @@ const IfSearchUI = {
     const meta = document.getElementById('ifs-status-meta');
     btn.disabled = true;
     btn.textContent = 'Querying Orion...';
-    meta.textContent = 'Querying Orion.NPM.Interfaces with live Custom Properties...';
+    meta.textContent = 'Querying Orion.NPM.Interfaces with live telemetry & Custom Properties...';
+
+    const hideIdle = document.getElementById('ifs-hide-idle')?.checked || false;
 
     const payload = {
       nodeCaptionLike:      document.getElementById('ifs-node').value.trim(),
       interfaceCaptionLike: document.getElementById('ifs-caption').value.trim(),
       vendor:               document.getElementById('ifs-vendor').value.trim(),
       statusFilter:         document.getElementById('ifs-status').value,
+      minLiveBps:           hideIdle ? 1000 : 0,
       maxRows:              Number(document.getElementById('ifs-max').value) || 250,
       cpFilters:            this.cpFilters,
       includeCpFields:      Array.from(this.selectedCpCols)
@@ -1055,8 +1155,9 @@ const IfSearchUI = {
       this.lastClickedIdx = null;
       this.closeGraphGrid();
 
-      meta.textContent = `Returned ${this.rows.length} interface(s) from ${data.server} in ${(data.elapsedMs / 1000).toFixed(2)}s (limit ${data.maxRows}).`;
-      SwHubUI.log(`Interface search returned ${this.rows.length} row(s) with ${this.includedCpFields.length} CP column(s).`, 'ok');
+      const idleNote = hideIdle ? ' (idle < 1 Kbps hidden)' : '';
+      meta.textContent = `Returned ${this.rows.length} interface(s) from ${data.server} in ${(data.elapsedMs / 1000).toFixed(2)}s${idleNote}.`;
+      SwHubUI.log(`Interface Explorer returned ${this.rows.length} row(s) with ${this.includedCpFields.length} CP column(s).`, 'ok');
       this.renderTable();
     } catch (err) {
       meta.textContent = `Network error: ${err.message}`;
@@ -1081,12 +1182,36 @@ const IfSearchUI = {
     return row[field] ?? '';
   },
 
+  getSelectedUniqueNodes() {
+    const nodes = new Set();
+    for (const r of this.rows) {
+      if (this.selectedIfIds.has(Number(r.InterfaceID)) && r.Node) {
+        nodes.add(r.Node);
+      }
+    }
+    return Array.from(nodes);
+  },
+
   updateGraphSelectionBadge() {
-    const btn = document.getElementById('btn-ifs-graph-selected');
-    if (!btn) return;
+    const graphBtn = document.getElementById('btn-ifs-graph-selected');
+    const handoffBtn = document.getElementById('btn-ifs-send-disc');
     const count = this.selectedIfIds.size;
-    btn.disabled = (count === 0);
-    btn.textContent = `Graph Selected (${count})`;
+
+    if (graphBtn) {
+      graphBtn.disabled = (count === 0);
+      graphBtn.textContent = `Graph Selected (${count})`;
+    }
+    if (handoffBtn) {
+      const uniqueNodes = this.getSelectedUniqueNodes();
+      handoffBtn.disabled = (uniqueNodes.length === 0);
+      handoffBtn.textContent = `Send to Discovery (${uniqueNodes.length} node${uniqueNodes.length === 1 ? '' : 's'})`;
+    }
+  },
+
+  async sendSelectedNodesToDiscovery() {
+    const nodes = this.getSelectedUniqueNodes();
+    if (nodes.length === 0) return;
+    await DiscoverUI.receiveNodesHandoff(nodes, true);
   },
 
   clearGraphSelection() {
@@ -1153,6 +1278,20 @@ const IfSearchUI = {
     return ids.map(id => this.metricCache.get(`${id}:${metric}:${minutes}`)).filter(Boolean);
   },
 
+  isItemFlatlined(item) {
+    const pts = item.points || [];
+    if (pts.length === 0) return true;
+    const threshold = (this.graphMetric === 'bandwidth') ? 1000 : 0.01;
+    let peak = 0;
+    for (const p of pts) {
+      for (let i = 1; i < p.length; i++) {
+        const v = Number(p[i] || 0);
+        if (v > peak) peak = v;
+      }
+    }
+    return peak < threshold;
+  },
+
   async toggleInlineGraph(interfaceId) {
     const id = Number(interfaceId);
     if (this.expandedIfIds.has(id)) {
@@ -1193,25 +1332,35 @@ const IfSearchUI = {
     if (ids.length === 0) return;
 
     this.gridOpen = true;
-    const panel    = document.getElementById('ifs-graph-grid-panel');
-    const combEl   = document.getElementById('ifs-grid-combined');
-    const cardsEl  = document.getElementById('ifs-grid-cards');
+    const panel     = document.getElementById('ifs-graph-grid-panel');
+    const combEl    = document.getElementById('ifs-grid-combined');
+    const cardsEl   = document.getElementById('ifs-grid-cards');
     const metricDef = window.SwHubCharts.METRIC_DEFS[this.graphMetric];
 
     panel.classList.remove('hidden');
-    setTextIfExists('ifs-grid-title', `Graph Grid — ${metricDef.label} (${ids.length} interface${ids.length === 1 ? '' : 's'})`);
-    setTextIfExists('ifs-grid-sub', `Timeframe: ${this.graphMinutes >= 1440 ? (this.graphMinutes / 1440) + 'd' : (this.graphMinutes / 60) + 'h'} • Fit: ${this.graphFitMode}`);
     combEl.innerHTML  = '';
     cardsEl.innerHTML = '<div class="swhub-chart-loading">Querying Orion time-series data...</div>';
 
     try {
-      const items = await this.fetchInterfaceMetrics(ids);
+      const allItems = await this.fetchInterfaceMetrics(ids);
+      let items = allItems;
+      let skipped = 0;
+
+      if (this.hideFlatlinedGraphs) {
+        items = allItems.filter(it => !this.isItemFlatlined(it));
+        skipped = allItems.length - items.length;
+      }
+
+      const tfStr = this.graphMinutes >= 1440 ? `${this.graphMinutes / 1440}d` : `${this.graphMinutes / 60}h`;
+      const skipNote = skipped > 0 ? ` • ${skipped} flatlined hidden` : '';
+      setTextIfExists('ifs-grid-title', `Graph Grid — ${metricDef.label} (${items.length} shown)`);
+      setTextIfExists('ifs-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}${skipNote}`);
+
       if (items.length === 0) {
-        cardsEl.innerHTML = '<div class="swhub-chart-empty">No metric data returned.</div>';
+        cardsEl.innerHTML = '<div class="swhub-chart-empty">All selected interfaces were flatlined for this timeframe/metric. Uncheck "Hide Flatlined" to view them.</div>';
         return;
       }
 
-      // Combined Total Bandwidth card when 2+ interfaces are selected in Bandwidth mode
       if (this.graphMetric === 'bandwidth' && items.length >= 2) {
         const combined = window.SwHubCharts.buildCombinedBandwidth(items, this.graphFitMode);
         combEl.innerHTML = `
@@ -1226,7 +1375,7 @@ const IfSearchUI = {
         window.SwHubCharts.renderChart(document.getElementById('ifs-combined-chart-slot'), combined, {
           metric:  'bandwidth',
           minutes: this.graphMinutes,
-          fitMode: 'raw', // Already aligned & bucketed cleanly in buildCombinedBandwidth
+          fitMode: 'raw',
           height:  240
         });
       }
@@ -1274,6 +1423,13 @@ const IfSearchUI = {
     await this.rerenderOpenGraphs();
   },
 
+  async onHideFlatlinedChange(el) {
+    this.hideFlatlinedGraphs = !!el.checked;
+    if (this.gridOpen && this.selectedIfIds.size > 0) {
+      await this.openGraphGrid();
+    }
+  },
+
   async rerenderOpenGraphs() {
     if (this.gridOpen && this.selectedIfIds.size > 0) {
       await this.openGraphGrid();
@@ -1283,6 +1439,27 @@ const IfSearchUI = {
     }
   },
 
+  renderTelemetryCell(row, colDef) {
+    const val = row[colDef.key];
+    if (colDef.type === 'bits') {
+      return `<td class="mono-cell">${escHtml(fmtBitsShort(val))}</td>`;
+    }
+    if (colDef.type === 'pct') {
+      const n = Number(val || 0);
+      const cls = n >= 80 ? 'tel-warn-high' : (n >= 50 ? 'tel-warn-med' : '');
+      return `<td class="mono-cell ${cls}">${n.toFixed(1)}%</td>`;
+    }
+    if (colDef.type === 'poll') {
+      return `<td class="mono-cell">${val ? `${val}m` : '9m'}</td>`;
+    }
+    if (colDef.type === 'warn0') {
+      const n = Number(val || 0);
+      const cls = n > 0 ? 'tel-warn-high' : 'cp-cell-empty';
+      return `<td class="mono-cell ${cls}">${n.toLocaleString()}</td>`;
+    }
+    return `<td>${escHtml(val || '-')}</td>`;
+  },
+
   renderTable() {
     this.ensureGraphControls();
     const thead = document.getElementById('ifs-thead');
@@ -1290,16 +1467,16 @@ const IfSearchUI = {
     const q     = (document.getElementById('ifs-table-filter').value || '').trim().toLowerCase();
 
     const baseCols = [
-      { key: 'StatusText',     label: 'Status' },
-      { key: 'Node',           label: 'Node' },
-      { key: 'IPAddress',      label: 'IP Address' },
-      { key: 'Caption',        label: 'Interface Caption' },
-      { key: 'StatCollection', label: 'Poll' },
-      { key: 'Vendor',         label: 'Vendor' }
+      { key: 'StatusText', label: 'Status' },
+      { key: 'Node',       label: 'Node' },
+      { key: 'IPAddress',  label: 'IP Address' },
+      { key: 'Caption',    label: 'Interface Caption' },
+      { key: 'Vendor',     label: 'Vendor' }
     ];
-    const cpCols = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
-    const allCols = [...baseCols, ...cpCols];
-    const totalColSpan = allCols.length + 2; // + checkbox + Graph button
+    const telCols = TELEMETRY_COLUMN_DEFS.filter(c => this.selectedTelemetryCols.has(c.key));
+    const cpCols  = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
+    const allCols = [...baseCols, ...telCols, ...cpCols];
+    const totalColSpan = allCols.length + 2;
 
     thead.innerHTML = '<tr>' +
       `<th class="col-check"><input type="checkbox" id="ifs-master-check" onchange="IfSearchUI.toggleMasterGraphCheck(this)" title="Select visible (up to 25)" /></th>` +
@@ -1337,9 +1514,9 @@ const IfSearchUI = {
       const isSel     = this.selectedIfIds.has(id);
       const isExp     = this.expandedIfIds.has(id);
       const statusCls = (r.StatusCode === 1) ? 'pill-up' : (r.StatusCode === 2 ? 'pill-down' : 'pill-dry');
-      const pollText  = r.StatCollection ? `${r.StatCollection}m` : '9m';
 
-      const cpCells = this.includedCpFields.map(f => {
+      const telCells = telCols.map(c => this.renderTelemetryCell(r, c)).join('');
+      const cpCells  = this.includedCpFields.map(f => {
         const val = r.CustomProps ? (r.CustomProps[f] ?? '') : '';
         return val
           ? `<td class="cp-cell">${escHtml(val)}</td>`
@@ -1360,8 +1537,8 @@ const IfSearchUI = {
           <td><strong>${escHtml(r.Node)}</strong></td>
           <td class="mono-cell">${escHtml(r.IPAddress)}</td>
           <td class="caption-cell">${escHtml(r.Caption)}</td>
-          <td class="mono-cell">${escHtml(pollText)}</td>
           <td>${escHtml(r.Vendor)}</td>
+          ${telCells}
           ${cpCells}
         </tr>`;
 
@@ -1383,7 +1560,6 @@ const IfSearchUI = {
 
     tbody.innerHTML = html;
 
-    // Re-hydrate any open inline charts after sort/filter re-render
     this.expandedIfIds.forEach(id => {
       if (document.getElementById(`ifs-inline-chart-${id}`)) {
         this.renderInlineChartSlot(id);
@@ -1391,7 +1567,7 @@ const IfSearchUI = {
     });
   }
 };
-// #endregion 04B. MODULE CONTROLLER - INTERFACE & CUSTOM PROPERTY EXPLORER + GRAPHING (M3A+)
+// #endregion 04B. MODULE CONTROLLER - INTERFACE EXPLORER, TELEMETRY & GRAPHING (M3A+)
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {

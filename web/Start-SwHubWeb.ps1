@@ -396,6 +396,7 @@ function Invoke-SearchInterfacesQuery {
         if ($Body.interfaceCaptionLike) { $invokeArgs.InterfaceCaptionLike = [string]$Body.interfaceCaptionLike }
         if ($Body.vendor)               { $invokeArgs.Vendor               = [string]$Body.vendor }
         if ($Body.statusFilter)         { $invokeArgs.StatusFilter         = [string]$Body.statusFilter }
+        if ($Body.minLiveBps -and [double]$Body.minLiveBps -gt 0) { $invokeArgs.MinLiveBps = [double]$Body.minLiveBps }
         if ($Body.cpFilters)            { $invokeArgs.CpFilters            = @($Body.cpFilters) }
         if ($Body.includeCpFields)      { $invokeArgs.IncludeCpFields      = @($Body.includeCpFields) }
     }

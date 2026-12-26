@@ -1,7 +1,7 @@
-#HUB_META_NAME: Search Interfaces & Custom Properties
+#HUB_META_NAME: Interface Explorer & Graphs
 #HUB_META_CATEGORY: Interfaces
-#HUB_META_VERSION: 1.1.0
-#HUB_META_DESC: Read-only monitored interface explorer with live Interface Custom Property discovery, stacked CP filtering, and polling-aware traffic/error graphing.
+#HUB_META_VERSION: 1.2.0
+#HUB_META_DESC: Monitored interface explorer with live telemetry columns, collapsible Interface Custom Property filters, polling-aware graphing, and cross-module Discovery handoff.
 #HUB_META_AUTHOR: wluther
 #HUB_META_THWACK: https://thwack.solarwinds.com/members/wluther
 #HUB_META_GITHUB: https://github.com/meowarfmoo/SW-Hub
@@ -11,7 +11,7 @@
 # ==============================================================================
 # modules/Interfaces/Search-Interfaces.ps1
 # "These ARE the interfaces you're looking for."
-# Dynamically queries Orion.NPM.Interfaces + live InterfacesCustomProperties.
+# Dynamically queries Orion.NPM.Interfaces + live telemetry + InterfacesCustomProperties.
 # ==============================================================================
 
 #region 01. PARAMETERS & INITIALIZATION
@@ -22,6 +22,7 @@ param(
     [string]$Vendor,
     [ValidateSet('', 'Up', 'Down', 'Unmanaged', 'Other')]
     [string]$StatusFilter = '',
+    [double]$MinLiveBps = 0,      # Optional: hide idle interfaces where live Inbps & Outbps are below threshold
     [object[]]$CpFilters,         # Array of @{ Field = 'Area'; Operator = 'LIKE|EQ|BLANK|NOT_BLANK'; Value = '...' }
     [string[]]$IncludeCpFields,   # Which Interface CP columns to return in results
     [int]$MaxRows = 250,
@@ -84,10 +85,22 @@ $selectCols.Add("N.Vendor AS [Vendor]")
 $selectCols.Add("I.InterfaceIndex AS [ifIndex]")
 $selectCols.Add("I.Caption AS [Caption]")
 $selectCols.Add("I.Alias AS [Alias]")
+$selectCols.Add("I.TypeDescription AS [TypeDescription]")
 $selectCols.Add("I.Status AS [StatusCode]")
 $selectCols.Add("I.StatusDescription AS [StatusText]")
 $selectCols.Add("I.InBandwidth AS [InBandwidth]")
+$selectCols.Add("I.OutBandwidth AS [OutBandwidth]")
 $selectCols.Add("I.StatCollection AS [StatCollection]")
+$selectCols.Add("I.Inbps AS [Inbps]")
+$selectCols.Add("I.Outbps AS [Outbps]")
+$selectCols.Add("I.InPercentUtil AS [InPercentUtil]")
+$selectCols.Add("I.OutPercentUtil AS [OutPercentUtil]")
+$selectCols.Add("I.InErrorsThisHour AS [InErrorsThisHour]")
+$selectCols.Add("I.OutErrorsThisHour AS [OutErrorsThisHour]")
+$selectCols.Add("I.InErrorsToday AS [InErrorsToday]")
+$selectCols.Add("I.OutErrorsToday AS [OutErrorsToday]")
+$selectCols.Add("I.InDiscardsToday AS [InDiscardsToday]")
+$selectCols.Add("I.OutDiscardsToday AS [OutDiscardsToday]")
 
 foreach ($cpField in $selectedCpFields) {
     $selectCols.Add("I.CustomProperties.[$cpField] AS [CP_$cpField]")
@@ -116,6 +129,11 @@ switch ($StatusFilter) {
     'Down'      { $where.Add("I.Status = 2") }
     'Unmanaged' { $where.Add("I.Status = 9") }
     'Other'     { $where.Add("I.Status NOT IN (1, 2, 9)") }
+}
+
+if ($MinLiveBps -gt 0) {
+    $where.Add("(I.Inbps >= @minbps OR I.Outbps >= @minbps)")
+    $params["minbps"] = [double]$MinLiveBps
 }
 
 $cpIdx = 0
@@ -189,6 +207,12 @@ ORDER BY N.Caption, I.Caption
 #region 04. EXECUTE & FORMAT OUTPUT
 $rawRows = @(Get-SwisData -SwisConnection $swis -Query $swql -Parameters $params)
 
+$toNum = {
+    param($v)
+    if ($null -eq $v -or $v -is [System.DBNull]) { return 0 }
+    return [double]$v
+}
+
 $formatted = [System.Collections.Generic.List[object]]::new()
 foreach ($r in $rawRows) {
     $cpBag = [ordered]@{}
@@ -198,24 +222,37 @@ foreach ($r in $rawRows) {
         $cpBag[$cpField] = if ($null -eq $val) { "" } else { [string]$val }
     }
 
+    $errHr    = (& $toNum $r.InErrorsThisHour) + (& $toNum $r.OutErrorsThisHour)
+    $errDay   = (& $toNum $r.InErrorsToday)    + (& $toNum $r.OutErrorsToday)
+    $discDay  = (& $toNum $r.InDiscardsToday)  + (& $toNum $r.OutDiscardsToday)
+
     $formatted.Add([PSCustomObject]@{
-        InterfaceID    = [int]$r.InterfaceID
-        NodeID         = [int]$r.NodeID
-        Node           = [string]$r.Node
-        IPAddress      = [string]$r.IPAddress
-        Vendor         = [string]$r.Vendor
-        ifIndex        = [int]$r.ifIndex
-        Caption        = [string]$r.Caption
-        Alias          = if ($r.Alias) { [string]$r.Alias } else { "" }
-        StatusCode     = [int]$r.StatusCode
-        StatusText     = if ($r.StatusText) { [string]$r.StatusText } else { "" }
-        InBandwidth    = if ($null -ne $r.InBandwidth) { [double]$r.InBandwidth } else { 0 }
-        StatCollection = if ($null -ne $r.StatCollection -and [int]$r.StatCollection -gt 0) { [int]$r.StatCollection } else { 9 }
-        CustomProps    = $cpBag
+        InterfaceID     = [int]$r.InterfaceID
+        NodeID          = [int]$r.NodeID
+        Node            = [string]$r.Node
+        IPAddress       = [string]$r.IPAddress
+        Vendor          = [string]$r.Vendor
+        ifIndex         = [int]$r.ifIndex
+        Caption         = [string]$r.Caption
+        Alias           = if ($r.Alias) { [string]$r.Alias } else { "" }
+        TypeDescription = if ($r.TypeDescription) { [string]$r.TypeDescription } else { "" }
+        StatusCode      = [int]$r.StatusCode
+        StatusText      = if ($r.StatusText) { [string]$r.StatusText } else { "" }
+        InBandwidth     = (& $toNum $r.InBandwidth)
+        OutBandwidth    = (& $toNum $r.OutBandwidth)
+        StatCollection  = if ($null -ne $r.StatCollection -and [int]$r.StatCollection -gt 0) { [int]$r.StatCollection } else { 9 }
+        Inbps           = (& $toNum $r.Inbps)
+        Outbps          = (& $toNum $r.Outbps)
+        InPercentUtil   = (& $toNum $r.InPercentUtil)
+        OutPercentUtil  = (& $toNum $r.OutPercentUtil)
+        ErrorsThisHour  = [int]$errHr
+        ErrorsToday     = [int]$errDay
+        DiscardsToday   = [int]$discDay
+        CustomProps     = $cpBag
     })
 }
 
-Write-SwHubLog -ModuleName $modName -Level INFO -SuppressConsole:$quietMode -Message "Returned $($formatted.Count) monitored interface(s) (limit $safeMax) with $($selectedCpFields.Count) CP column(s)."
+Write-SwHubLog -ModuleName $modName -Level INFO -SuppressConsole:$quietMode -Message "Returned $($formatted.Count) monitored interface(s) (limit $safeMax, minLiveBps=$MinLiveBps) with $($selectedCpFields.Count) CP column(s)."
 
 $payload = [PSCustomObject]@{
     Count            = $formatted.Count
@@ -229,6 +266,6 @@ if ($PassThru) {
 } elseif ($AsJson) {
     return ($payload | ConvertTo-Json -Depth 6)
 } elseif ($formatted.Count -gt 0) {
-    $formatted | Select-Object Node, Caption, StatusText, StatCollection | Format-Table -AutoSize
+    $formatted | Select-Object Node, Caption, StatusText, Inbps, Outbps, ErrorsToday | Format-Table -AutoSize
 }
 #endregion 04. EXECUTE & FORMAT OUTPUT

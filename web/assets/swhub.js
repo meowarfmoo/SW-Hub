@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Avengers, assemble." - Frontend controller for SW-Hub (M3A+ Explorer & Handoffs).
+// "Engage cloaking device." - Frontend controller for SW-Hub (M3A+ Cloak Mode).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -23,8 +23,10 @@ const SwHubApi = {
 // #region 02. STATE & UTILITIES
 const SwHubState = {
   health: null,
+  lastConn: null,
   modules: [],
   logs: [],
+  lastLogLines: [],
   activeModule: null
 };
 
@@ -73,22 +75,245 @@ function formatMetaLink(val, type = 'url') {
 }
 // #endregion 02. STATE & UTILITIES
 
+// #region 02B. CLOAK / DEMO MODE ENGINE
+const SwHubCloak = {
+  enabled: false,
+  nodeMap: new Map(),
+  ipMap: new Map(),
+  descMap: new Map(),
+  cpMap: new Map(),
+  inputIds: ['disc-caption', 'ifs-node', 'ifs-caption', 'ifs-cp-val'],
+
+  NODE_PREFIXES: ['CORE-RTR', 'DIST-SW', 'EDGE-PE', 'AGG-RTR', 'WAN-GW', 'ACC-SW'],
+  DESC_LABELS: ['Uplink-Backbone', 'Transit-Peer', 'Site-Trunk', 'Core-Link', 'Customer-EVC', 'Metro-Ring', 'Edge-Handoff'],
+  CP_LABELS: ['Region-Alpha', 'Zone-North', 'Tier-1', 'Cluster-A', 'Site-West', 'Segment-Core', 'Group-Prime', 'Area-East'],
+  IP_PREFIXES: ['198.51.100', '203.0.113', '192.0.2'],
+
+  ensureToggleButton() {
+    if (document.getElementById('btn-cloak-toggle')) return;
+    const connPill = document.getElementById('conn-pill');
+    if (!connPill || !connPill.parentNode) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'btn-cloak-toggle';
+    btn.type = 'button';
+    btn.className = 'sw-btn sw-btn-cloak';
+    btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, descriptions, and CPs for screenshots or live demos (Alt+Shift+C)';
+    btn.innerHTML = '<span class="cloak-dot"></span><span id="cloak-btn-label">Cloak: OFF</span>';
+    btn.addEventListener('click', () => this.toggle());
+    connPill.parentNode.insertBefore(btn, connPill);
+  },
+
+  maskServer(val) {
+    if (!this.enabled || !val) return val || '';
+    return 'orion-demo.example.local';
+  },
+
+  maskWebEngine(val) {
+    if (!this.enabled || !val) return val || '';
+    return 'ORION-DEMO-WEB01';
+  },
+
+  maskPath(val) {
+    if (!this.enabled || !val) return val || '';
+    return 'C:\\Demo\\SW-Hub';
+  },
+
+  maskNode(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    if (!this.nodeMap.has(raw)) {
+      const idx = this.nodeMap.size;
+      const prefix = this.NODE_PREFIXES[idx % this.NODE_PREFIXES.length];
+      const num = String(idx + 1).padStart(2, '0');
+      this.nodeMap.set(raw, `${prefix}-${num}`);
+    }
+    return this.nodeMap.get(raw);
+  },
+
+  maskIp(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    if (!this.ipMap.has(raw)) {
+      const idx = this.ipMap.size;
+      const net = this.IP_PREFIXES[Math.floor(idx / 240) % this.IP_PREFIXES.length];
+      const host = (idx % 240) + 10;
+      this.ipMap.set(raw, `${net}.${host}`);
+    }
+    return this.ipMap.get(raw);
+  },
+
+  maskInterfaceCaption(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+
+    const sepMatch = raw.match(/^(.*?)(\s+[·-]\s+)(.+)$/);
+    if (sepMatch) {
+      const portPart = sepMatch[1].trim();
+      const sep      = sepMatch[2];
+      const descPart = sepMatch[3].trim();
+      if (!this.descMap.has(descPart)) {
+        const idx = this.descMap.size;
+        const lbl = this.DESC_LABELS[idx % this.DESC_LABELS.length];
+        const num = String(idx + 1).padStart(2, '0');
+        this.descMap.set(descPart, `${lbl}-${num}`);
+      }
+      return `${portPart}${sep}${this.descMap.get(descPart)}`;
+    }
+
+    // Preserve standard physical port names if there is no description
+    if (/^(Ten|Gig|Fast|Eth|Po|Vl|Lo|xe-|et-|ge-|ae|Bundle|Port|Management|mgmt)/i.test(raw)) {
+      return raw;
+    }
+    if (!this.descMap.has(raw)) {
+      const num = String(this.descMap.size + 1).padStart(2, '0');
+      this.descMap.set(raw, `Interface-Demo-${num}`);
+    }
+    return this.descMap.get(raw);
+  },
+
+  maskCpValue(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    if (!this.cpMap.has(raw)) {
+      const idx = this.cpMap.size;
+      const lbl = this.CP_LABELS[idx % this.CP_LABELS.length];
+      const num = String(idx + 1).padStart(2, '0');
+      this.cpMap.set(raw, `${lbl}-${num}`);
+    }
+    return this.cpMap.get(raw);
+  },
+
+  maskFreeText(text) {
+    let out = String(text ?? '');
+    if (!this.enabled || !out) return out;
+
+    // Mask active server names first
+    const servers = [SwHubState.health?.orionServer, SwHubState.lastConn?.rawServer, SwHubState.lastConn?.orionWebServer].filter(Boolean);
+    for (const s of servers) {
+      const esc = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(esc, 'gi'), 'orion-demo.example.local');
+    }
+
+    // Mask any known real node names (longest first to prevent partial replacements)
+    const nodes = Array.from(this.nodeMap.entries()).sort((a, b) => b[0].length - a[0].length);
+    for (const [real, fake] of nodes) {
+      if (real.length < 3) continue;
+      const esc = real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(esc, 'gi'), fake);
+    }
+
+    // Mask any IPv4 addresses
+    out = out.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (ip) => this.maskIp(ip));
+    return out;
+  },
+
+  getInputRealValue(id) {
+    const el = document.getElementById(id);
+    if (!el) return '';
+    if (this.enabled && el.dataset.cloakedDisplay && el.value === el.dataset.cloakedDisplay) {
+      return el.dataset.realVal || '';
+    }
+    return el.value;
+  },
+
+  syncFilterInputs() {
+    for (const id of this.inputIds) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+
+      if (this.enabled) {
+        const real = el.value;
+        el.dataset.realVal = real;
+        if (real.trim()) {
+          let masked = this.maskFreeText(real);
+          if (masked === real) masked = '[Cloaked Filter]';
+          el.dataset.cloakedDisplay = masked;
+          el.value = masked;
+        } else {
+          el.dataset.cloakedDisplay = '';
+        }
+      } else {
+        if (el.dataset.realVal !== undefined && el.value === el.dataset.cloakedDisplay) {
+          el.value = el.dataset.realVal;
+        }
+        delete el.dataset.realVal;
+        delete el.dataset.cloakedDisplay;
+      }
+    }
+  },
+
+  toggle(forceState = null) {
+    const next = (forceState === null) ? !this.enabled : !!forceState;
+    if (next === this.enabled) return;
+
+    this.enabled = next;
+    document.body.classList.toggle('cloak-active', this.enabled);
+
+    const btn = document.getElementById('btn-cloak-toggle');
+    if (btn) btn.classList.toggle('active', this.enabled);
+    setTextIfExists('cloak-btn-label', this.enabled ? 'CLOAK ACTIVE' : 'Cloak: OFF');
+
+    // Seed node/IP maps from current loaded rows before masking free-text inputs/logs
+    if (this.enabled) {
+      DiscoverUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
+      IfSearchUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
+    }
+
+    this.syncFilterInputs();
+    SwHubUI.renderConnectionUi();
+    SwHubUI.rerenderConsole();
+    SwHubUI.rerenderLogViewer();
+    DiscoverUI.renderTable();
+    IfSearchUI.renderCpChips();
+    IfSearchUI.renderTable();
+    if (IfSearchUI.gridOpen && IfSearchUI.selectedIfIds.size > 0) {
+      IfSearchUI.openGraphGrid();
+    }
+
+    SwHubUI.log(
+      this.enabled
+        ? 'Cloak Mode ENABLED: hostnames, IPs, descriptions, and CPs are masked; live Commits locked.'
+        : 'Cloak Mode DISABLED: real environment values restored.',
+      this.enabled ? 'warn' : 'info'
+    );
+  }
+};
+// #endregion 02B. CLOAK / DEMO MODE ENGINE
+
 // #region 03. CORE HUB UI CONTROLLER
 const SwHubUI = {
   log(message, level = 'info') {
     const out = document.getElementById('console-output');
     const last = document.getElementById('console-last-msg');
+    const rawLine = `[${nowStamp()}] ${message}`;
     const div = document.createElement('div');
     div.className = `console-entry ${level}`;
-    div.textContent = `[${nowStamp()}] ${message}`;
+    div.dataset.rawMsg = rawLine;
+    div.textContent = SwHubCloak.enabled ? SwHubCloak.maskFreeText(rawLine) : rawLine;
     out.appendChild(div);
     out.scrollTop = out.scrollHeight;
-    last.textContent = message;
+    last.dataset.rawMsg = message;
+    last.textContent = SwHubCloak.enabled ? SwHubCloak.maskFreeText(message) : message;
+  },
+
+  rerenderConsole() {
+    document.querySelectorAll('#console-output .console-entry').forEach(div => {
+      const raw = div.dataset.rawMsg || div.textContent;
+      div.dataset.rawMsg = raw;
+      div.textContent = SwHubCloak.enabled ? SwHubCloak.maskFreeText(raw) : raw;
+    });
+    const last = document.getElementById('console-last-msg');
+    if (last && last.dataset.rawMsg) {
+      last.textContent = SwHubCloak.enabled ? SwHubCloak.maskFreeText(last.dataset.rawMsg) : last.dataset.rawMsg;
+    }
   },
 
   clearConsole() {
     document.getElementById('console-output').innerHTML = '';
-    document.getElementById('console-last-msg').textContent = 'Console cleared.';
+    const last = document.getElementById('console-last-msg');
+    last.dataset.rawMsg = 'Console cleared.';
+    last.textContent = 'Console cleared.';
   },
 
   toggleConsole() {
@@ -251,22 +476,44 @@ const SwHubUI = {
   },
 
   // #region 03A. HEALTH & CONNECTION
+  renderConnectionUi() {
+    const h = SwHubState.health;
+    const c = SwHubState.lastConn;
+
+    if (h) {
+      const srv = SwHubCloak.maskServer(c?.rawServer || h.orionServer);
+      document.getElementById('conn-server').textContent = srv;
+      document.getElementById('kpi-server').textContent = srv;
+
+      const rootEl = document.getElementById('sidebar-root-path');
+      const displayRoot = SwHubCloak.maskPath(h.hubRoot);
+      rootEl.textContent = displayRoot;
+      rootEl.title = displayRoot;
+
+      const credText = h.hasSessionCred
+        ? 'Session creds active (RAM)'
+        : (h.hasVaultedCred ? 'DPAPI vault ready' : 'No vaulted creds found');
+      document.getElementById('kpi-cred-status').textContent = credText;
+    }
+
+    if (c && c.ok) {
+      document.getElementById('conn-mode').textContent = c.effectiveMode;
+      document.getElementById('kpi-mode').textContent = `${c.effectiveMode} (${c.configuredMode})`;
+      const webName = SwHubCloak.maskWebEngine(c.orionWebServer || 'OK');
+      document.getElementById('kpi-web-server').textContent = `Web Engine: ${webName} @ ${c.testedAt}`;
+      document.getElementById('kpi-nodes').textContent = Number(c.nodeCount).toLocaleString();
+      document.getElementById('kpi-interfaces').textContent = Number(c.interfaceCount).toLocaleString();
+    } else if (h) {
+      document.getElementById('conn-mode').textContent = h.connectionMode;
+      document.getElementById('kpi-mode').textContent = h.connectionMode;
+    }
+  },
+
   async loadHealth() {
     const data = await SwHubApi.getJson('/api/health');
     if (!data.ok) return;
     SwHubState.health = data;
-
-    document.getElementById('conn-server').textContent = data.orionServer;
-    document.getElementById('conn-mode').textContent = data.connectionMode;
-    document.getElementById('kpi-server').textContent = data.orionServer;
-    document.getElementById('kpi-mode').textContent = data.connectionMode;
-    document.getElementById('sidebar-root-path').textContent = data.hubRoot;
-    document.getElementById('sidebar-root-path').title = data.hubRoot;
-
-    const credText = data.hasSessionCred
-      ? 'Session creds active (RAM)'
-      : (data.hasVaultedCred ? 'DPAPI vault ready' : 'No vaulted creds found');
-    document.getElementById('kpi-cred-status').textContent = credText;
+    this.renderConnectionUi();
   },
 
   async testConnection(overrides = null) {
@@ -276,15 +523,10 @@ const SwHubUI = {
 
     try {
       const res = await SwHubApi.postJson('/api/connection/test', overrides || {});
+      SwHubState.lastConn = res;
       if (res.ok) {
         dot.className = 'status-dot dot-up';
-        document.getElementById('conn-server').textContent = res.rawServer;
-        document.getElementById('conn-mode').textContent = res.effectiveMode;
-        document.getElementById('kpi-server').textContent = res.rawServer;
-        document.getElementById('kpi-mode').textContent = `${res.effectiveMode} (${res.configuredMode})`;
-        document.getElementById('kpi-web-server').textContent = `Web Engine: ${res.orionWebServer || 'OK'} @ ${res.testedAt}`;
-        document.getElementById('kpi-nodes').textContent = Number(res.nodeCount).toLocaleString();
-        document.getElementById('kpi-interfaces').textContent = Number(res.interfaceCount).toLocaleString();
+        this.renderConnectionUi();
         this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
 
         if (overrides && overrides.server) {
@@ -306,7 +548,8 @@ const SwHubUI = {
   },
 
   openConnModal() {
-    document.getElementById('input-server').value = document.getElementById('conn-server').textContent || '';
+    const realSrv = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+    document.getElementById('input-server').value = SwHubCloak.maskServer(realSrv);
     document.getElementById('input-mode').value = SwHubState.health?.connectionMode || 'Auto';
     document.getElementById('input-user').value = '';
     document.getElementById('input-pass').value = '';
@@ -325,8 +568,13 @@ const SwHubUI = {
     fb.className = 'modal-feedback';
     fb.textContent = 'Testing SWIS connection...';
 
+    let srvInput = document.getElementById('input-server').value.trim();
+    if (SwHubCloak.enabled && srvInput === 'orion-demo.example.local') {
+      srvInput = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+    }
+
     const payload = {
-      server: document.getElementById('input-server').value.trim(),
+      server: srvInput,
       mode: document.getElementById('input-mode').value,
       username: document.getElementById('input-user').value.trim(),
       password: document.getElementById('input-pass').value
@@ -335,12 +583,12 @@ const SwHubUI = {
     const res = await this.testConnection(payload);
     if (res.ok) {
       fb.className = 'modal-feedback ok';
-      fb.textContent = res.message;
+      fb.textContent = SwHubCloak.maskFreeText(res.message);
       await this.loadHealth();
       setTimeout(() => this.closeConnModal(), 650);
     } else {
       fb.className = 'modal-feedback err';
-      fb.textContent = res.error || 'Connection failed.';
+      fb.textContent = SwHubCloak.maskFreeText(res.error || 'Connection failed.');
     }
   },
   // #endregion 03A. HEALTH & CONNECTION
@@ -441,6 +689,19 @@ const SwHubUI = {
       </div>`).join('');
   },
 
+  rerenderLogViewer() {
+    const pre = document.getElementById('log-viewer-content');
+    if (!pre || SwHubState.lastLogLines.length === 0) return;
+    pre.innerHTML = SwHubState.lastLogLines.map(line => {
+      const displayLine = SwHubCloak.enabled ? SwHubCloak.maskFreeText(line) : line;
+      const safe = escHtml(displayLine);
+      if (line.includes('[SUCCESS]')) return `<span class="log-line-success">${safe}</span>`;
+      if (line.includes('[WARN]'))    return `<span class="log-line-warn">${safe}</span>`;
+      if (line.includes('[ERROR]'))   return `<span class="log-line-error">${safe}</span>`;
+      return safe;
+    }).join('\n') || '(Empty log file)';
+  },
+
   async viewLog(fileName, el) {
     document.querySelectorAll('.log-item').forEach(i => i.classList.remove('active'));
     if (el) el.classList.add('active');
@@ -451,18 +712,13 @@ const SwHubUI = {
 
     const data = await SwHubApi.getJson(`/api/logs?file=${encodeURIComponent(fileName)}`);
     if (!data.ok) {
+      SwHubState.lastLogLines = [];
       pre.textContent = data.error || 'Failed to read log.';
       return;
     }
 
-    const lines = asArray(data.lines);
-    pre.innerHTML = lines.map(line => {
-      const safe = escHtml(line);
-      if (line.includes('[SUCCESS]')) return `<span class="log-line-success">${safe}</span>`;
-      if (line.includes('[WARN]'))    return `<span class="log-line-warn">${safe}</span>`;
-      if (line.includes('[ERROR]'))   return `<span class="log-line-error">${safe}</span>`;
-      return safe;
-    }).join('\n') || '(Empty log file)';
+    SwHubState.lastLogLines = asArray(data.lines);
+    this.rerenderLogViewer();
   },
   // #endregion 03B. MODULES & LOGS
 
@@ -495,7 +751,12 @@ const DiscoverUI = {
 
   clearFilters() {
     ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware', 'disc-table-filter'].forEach(id => {
-      document.getElementById(id).value = '';
+      const el = document.getElementById(id);
+      if (el) {
+        el.value = '';
+        delete el.dataset.realVal;
+        delete el.dataset.cloakedDisplay;
+      }
     });
     this.rows = [];
     this.selectedKeys.clear();
@@ -508,7 +769,6 @@ const DiscoverUI = {
     const unique = Array.from(new Set(nodeNames.filter(Boolean)));
     if (unique.length === 0) return;
 
-    // Exact-anchor Boolean OR expression so only the handed-off nodes are targeted
     const expr = unique.map(n => `^${n}$`).join(' OR ');
 
     ['disc-vendor', 'disc-model', 'disc-firmware', 'disc-table-filter'].forEach(id => {
@@ -516,7 +776,16 @@ const DiscoverUI = {
       if (el) el.value = '';
     });
     const capEl = document.getElementById('disc-caption');
-    if (capEl) capEl.value = expr;
+    if (capEl) {
+      if (SwHubCloak.enabled) {
+        const maskedExpr = unique.map(n => `^${SwHubCloak.maskNode(n)}$`).join(' OR ');
+        capEl.dataset.realVal = expr;
+        capEl.dataset.cloakedDisplay = maskedExpr;
+        capEl.value = maskedExpr;
+      } else {
+        capEl.value = expr;
+      }
+    }
 
     SwHubUI.openModule('discover-upinterfaces');
     SwHubUI.log(`Handoff received from Interface Explorer: ${unique.length} unique node(s) loaded into Discovery.`, 'ok');
@@ -528,7 +797,7 @@ const DiscoverUI = {
 
   async runScan() {
     const payload = {
-      captionLike:  document.getElementById('disc-caption').value.trim(),
+      captionLike:  SwHubCloak.getInputRealValue('disc-caption').trim(),
       vendor:       document.getElementById('disc-vendor').value.trim(),
       modelLike:    document.getElementById('disc-model').value.trim(),
       firmwareLike: document.getElementById('disc-firmware').value.trim()
@@ -544,7 +813,7 @@ const DiscoverUI = {
     try {
       const data = await SwHubApi.postJson('/api/modules/discover-interfaces/scan', payload);
       if (!data.ok) {
-        meta.textContent = `Scan error: ${data.error}`;
+        meta.textContent = `Scan error: ${SwHubCloak.maskFreeText(data.error)}`;
         SwHubUI.log(`Discovery scan failed: ${data.error}`, 'err');
         return;
       }
@@ -553,7 +822,8 @@ const DiscoverUI = {
       this.selectedKeys.clear();
       this.lastClickedIdx = null;
 
-      meta.textContent = `Scanned ${data.nodeCount} node(s) on ${data.server} in ${(data.elapsedMs / 1000).toFixed(1)}s - found ${this.rows.length} new Up/Up interface(s) with descriptions.`;
+      const srvName = SwHubCloak.maskServer(data.server);
+      meta.textContent = `Scanned ${data.nodeCount} node(s) on ${srvName} in ${(data.elapsedMs / 1000).toFixed(1)}s - found ${this.rows.length} new Up/Up interface(s) with descriptions.`;
       SwHubUI.log(`Dry-Run complete: ${this.rows.length} interface(s) across ${data.nodeCount} node(s).`, 'ok');
       this.renderTable();
       SwHubUI.loadLogs();
@@ -580,11 +850,14 @@ const DiscoverUI = {
     const q = (document.getElementById('disc-table-filter').value || '').trim().toLowerCase();
     let list = this.rows.filter(r => {
       if (!q) return true;
+      const node = SwHubCloak.maskNode(r.Node);
+      const ip   = SwHubCloak.maskIp(r.IPAddress);
+      const cap  = SwHubCloak.maskInterfaceCaption(r.Caption);
       return (
-        String(r.Node || '').toLowerCase().includes(q) ||
-        String(r.IPAddress || '').toLowerCase().includes(q) ||
+        String(node).toLowerCase().includes(q) ||
+        String(ip).toLowerCase().includes(q) ||
         String(r.Vendor || '').toLowerCase().includes(q) ||
-        String(r.Caption || '').toLowerCase().includes(q) ||
+        String(cap).toLowerCase().includes(q) ||
         String(r.ifIndex || '').includes(q) ||
         String(r.Status || '').toLowerCase().includes(q)
       );
@@ -641,19 +914,22 @@ const DiscoverUI = {
       else if (r.Status === 'FAILED') tr.classList.add('row-failed');
       else if (isSel) tr.classList.add('row-selected');
 
-      const pillClass = isAdded ? 'pill-added' : (r.Status === 'FAILED' ? 'pill-failed' : 'pill-dry');
-      const statusTitle = r.Message ? ` title="${escHtml(r.Message)}"` : '';
+      const pillClass   = isAdded ? 'pill-added' : (r.Status === 'FAILED' ? 'pill-failed' : 'pill-dry');
+      const statusTitle = r.Message ? ` title="${escHtml(SwHubCloak.maskFreeText(r.Message))}"` : '';
+      const dispNode    = SwHubCloak.maskNode(r.Node);
+      const dispIp      = SwHubCloak.maskIp(r.IPAddress);
+      const dispCap     = SwHubCloak.maskInterfaceCaption(r.Caption);
 
       tr.innerHTML = `
         <td class="col-check">
           <input type="checkbox" class="row-check" ${isSel ? 'checked' : ''} ${isAdded ? 'disabled' : ''} />
         </td>
         <td><span class="sw-pill ${pillClass}"${statusTitle}>${escHtml(r.Status || 'DRY-RUN')}</span></td>
-        <td><strong>${escHtml(r.Node)}</strong></td>
-        <td class="mono-cell">${escHtml(r.IPAddress)}</td>
+        <td><strong>${escHtml(dispNode)}</strong></td>
+        <td class="mono-cell">${escHtml(dispIp)}</td>
         <td>${escHtml(r.Vendor)}</td>
         <td class="mono-cell">${escHtml(r.ifIndex)}</td>
-        <td class="caption-cell">${escHtml(r.Caption)}</td>
+        <td class="caption-cell">${escHtml(dispCap)}</td>
         <td><span class="sw-pill pill-up">Up / Up</span></td>
       `;
 
@@ -713,15 +989,25 @@ const DiscoverUI = {
     const count = this.selectedKeys.size;
     document.getElementById('disc-selected-badge').textContent = `${count} selected`;
     const btn = document.getElementById('btn-disc-commit');
-    btn.disabled = (count === 0);
-    btn.textContent = `Commit Selected (${count})`;
+    if (SwHubCloak.enabled) {
+      btn.disabled = true;
+      btn.textContent = `Commit Locked (Cloak Mode)`;
+    } else {
+      btn.disabled = (count === 0);
+      btn.textContent = `Commit Selected (${count})`;
+    }
   },
 
   async commitSelected() {
+    if (SwHubCloak.enabled) {
+      alert('Live commits are locked while Cloak / Demo Mode is active.');
+      return;
+    }
+
     const selectedRows = this.rows.filter(r => this.selectedKeys.has(r.Key) && r.Status !== 'ADDED');
     if (selectedRows.length === 0) return;
 
-    const targetServer = document.getElementById('conn-server').textContent || 'Orion';
+    const targetServer = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || 'Orion';
     const nodeTotal = new Set(selectedRows.map(r => r.NodeID)).size;
 
     const ok = confirm(
@@ -810,9 +1096,9 @@ const IfSearchUI = {
   lastClickedIdx: null,
   expandedIfIds: new Set(),
   gridOpen: false,
-  graphMinutes: 4320,       // Default: 3 Days
+  graphMinutes: 4320,
   graphMetric: 'bandwidth',
-  graphFitMode: 'auto',     // Default: Auto-Fit to StatCollection polling cadence
+  graphFitMode: 'auto',
   hideFlatlinedGraphs: false,
   metricCache: new Map(),
 
@@ -1056,7 +1342,7 @@ const IfSearchUI = {
   addCpFilter() {
     const field = document.getElementById('ifs-cp-field').value;
     const op    = document.getElementById('ifs-cp-op').value;
-    const val   = document.getElementById('ifs-cp-val').value.trim();
+    const val   = SwHubCloak.getInputRealValue('ifs-cp-val').trim();
 
     if (!field) {
       alert('Select an Interface Custom Property first.');
@@ -1071,7 +1357,10 @@ const IfSearchUI = {
     this.selectedCpCols.add(field);
     this.renderCpColumnPicker();
     this.renderCpChips();
-    document.getElementById('ifs-cp-val').value = '';
+    const valEl = document.getElementById('ifs-cp-val');
+    valEl.value = '';
+    delete valEl.dataset.realVal;
+    delete valEl.dataset.cloakedDisplay;
   },
 
   removeCpFilter(idx) {
@@ -1088,11 +1377,12 @@ const IfSearchUI = {
     }
 
     container.innerHTML = this.cpFilters.map((f, idx) => {
+      const dispVal = SwHubCloak.maskCpValue(f.Value);
       const label = (f.Operator === 'BLANK')
         ? `${f.Field} IS BLANK`
         : (f.Operator === 'NOT_BLANK')
           ? `${f.Field} IS NOT BLANK`
-          : `${f.Field} ${f.Operator} "${f.Value}"`;
+          : `${f.Field} ${f.Operator} "${dispVal}"`;
       return `
         <span class="cp-chip">
           <span>${escHtml(label)}</span>
@@ -1104,7 +1394,11 @@ const IfSearchUI = {
   clearAll() {
     ['ifs-node', 'ifs-caption', 'ifs-vendor', 'ifs-cp-val', 'ifs-table-filter'].forEach(id => {
       const el = document.getElementById(id);
-      if (el) el.value = '';
+      if (el) {
+        el.value = '';
+        delete el.dataset.realVal;
+        delete el.dataset.cloakedDisplay;
+      }
     });
     document.getElementById('ifs-status').value = '';
     const hideIdleEl = document.getElementById('ifs-hide-idle');
@@ -1130,8 +1424,8 @@ const IfSearchUI = {
     const hideIdle = document.getElementById('ifs-hide-idle')?.checked || false;
 
     const payload = {
-      nodeCaptionLike:      document.getElementById('ifs-node').value.trim(),
-      interfaceCaptionLike: document.getElementById('ifs-caption').value.trim(),
+      nodeCaptionLike:      SwHubCloak.getInputRealValue('ifs-node').trim(),
+      interfaceCaptionLike: SwHubCloak.getInputRealValue('ifs-caption').trim(),
       vendor:               document.getElementById('ifs-vendor').value.trim(),
       statusFilter:         document.getElementById('ifs-status').value,
       minLiveBps:           hideIdle ? 1000 : 0,
@@ -1143,7 +1437,7 @@ const IfSearchUI = {
     try {
       const data = await SwHubApi.postJson('/api/modules/search-interfaces/query', payload);
       if (!data.ok) {
-        meta.textContent = `Search error: ${data.error}`;
+        meta.textContent = `Search error: ${SwHubCloak.maskFreeText(data.error)}`;
         SwHubUI.log(`Interface search failed: ${data.error}`, 'err');
         return;
       }
@@ -1155,8 +1449,9 @@ const IfSearchUI = {
       this.lastClickedIdx = null;
       this.closeGraphGrid();
 
+      const srvName  = SwHubCloak.maskServer(data.server);
       const idleNote = hideIdle ? ' (idle < 1 Kbps hidden)' : '';
-      meta.textContent = `Returned ${this.rows.length} interface(s) from ${data.server} in ${(data.elapsedMs / 1000).toFixed(2)}s${idleNote}.`;
+      meta.textContent = `Returned ${this.rows.length} interface(s) from ${srvName} in ${(data.elapsedMs / 1000).toFixed(2)}s${idleNote}.`;
       SwHubUI.log(`Interface Explorer returned ${this.rows.length} row(s) with ${this.includedCpFields.length} CP column(s).`, 'ok');
       this.renderTable();
     } catch (err) {
@@ -1182,6 +1477,16 @@ const IfSearchUI = {
     return row[field] ?? '';
   },
 
+  getDisplayCellValue(row, field) {
+    const raw = this.getCellValue(row, field);
+    if (!SwHubCloak.enabled) return raw;
+    if (field === 'Node')      return SwHubCloak.maskNode(raw);
+    if (field === 'IPAddress') return SwHubCloak.maskIp(raw);
+    if (field === 'Caption')   return SwHubCloak.maskInterfaceCaption(raw);
+    if (field.startsWith('CP:')) return SwHubCloak.maskCpValue(raw);
+    return raw;
+  },
+
   getSelectedUniqueNodes() {
     const nodes = new Set();
     for (const r of this.rows) {
@@ -1193,9 +1498,9 @@ const IfSearchUI = {
   },
 
   updateGraphSelectionBadge() {
-    const graphBtn = document.getElementById('btn-ifs-graph-selected');
+    const graphBtn   = document.getElementById('btn-ifs-graph-selected');
     const handoffBtn = document.getElementById('btn-ifs-send-disc');
-    const count = this.selectedIfIds.size;
+    const count      = this.selectedIfIds.size;
 
     if (graphBtn) {
       graphBtn.disabled = (count === 0);
@@ -1323,7 +1628,7 @@ const IfSearchUI = {
         height:  230
       });
     } catch (err) {
-      slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(err.message)}</div>`;
+      slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
     }
   },
 
@@ -1351,7 +1656,7 @@ const IfSearchUI = {
         skipped = allItems.length - items.length;
       }
 
-      const tfStr = this.graphMinutes >= 1440 ? `${this.graphMinutes / 1440}d` : `${this.graphMinutes / 60}h`;
+      const tfStr    = this.graphMinutes >= 1440 ? `${this.graphMinutes / 1440}d` : `${this.graphMinutes / 60}h`;
       const skipNote = skipped > 0 ? ` • ${skipped} flatlined hidden` : '';
       setTextIfExists('ifs-grid-title', `Graph Grid — ${metricDef.label} (${items.length} shown)`);
       setTextIfExists('ifs-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}${skipNote}`);
@@ -1380,15 +1685,19 @@ const IfSearchUI = {
         });
       }
 
-      cardsEl.innerHTML = items.map(it => `
-        <div class="ifs-graph-card">
-          <div class="ifs-graph-card-head">
-            <strong>${escHtml(it.node)}</strong>
-            <span class="ifs-graph-card-sub">${escHtml(it.caption)}</span>
+      cardsEl.innerHTML = items.map(it => {
+        const dispNode = SwHubCloak.maskNode(it.node);
+        const dispCap  = SwHubCloak.maskInterfaceCaption(it.caption);
+        return `
+          <div class="ifs-graph-card">
+            <div class="ifs-graph-card-head">
+              <strong>${escHtml(dispNode)}</strong>
+              <span class="ifs-graph-card-sub">${escHtml(dispCap)}</span>
+            </div>
+            <div id="ifs-grid-chart-${it.interfaceId}"></div>
           </div>
-          <div id="ifs-grid-chart-${it.interfaceId}"></div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
 
       items.forEach(it => {
         const target = document.getElementById(`ifs-grid-chart-${it.interfaceId}`);
@@ -1402,7 +1711,7 @@ const IfSearchUI = {
         }
       });
     } catch (err) {
-      cardsEl.innerHTML = `<div class="swhub-chart-empty">Error loading Graph Grid: ${escHtml(err.message)}</div>`;
+      cardsEl.innerHTML = `<div class="swhub-chart-empty">Error loading Graph Grid: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
     }
   },
 
@@ -1488,7 +1797,7 @@ const IfSearchUI = {
 
     let filtered = this.rows.filter(r => {
       if (!q) return true;
-      return allCols.some(c => String(this.getCellValue(r, c.key)).toLowerCase().includes(q));
+      return allCols.some(c => String(this.getDisplayCellValue(r, c.key)).toLowerCase().includes(q));
     });
 
     const dir = this.sortAsc ? 1 : -1;
@@ -1515,11 +1824,15 @@ const IfSearchUI = {
       const isExp     = this.expandedIfIds.has(id);
       const statusCls = (r.StatusCode === 1) ? 'pill-up' : (r.StatusCode === 2 ? 'pill-down' : 'pill-dry');
 
-      const telCells = telCols.map(c => this.renderTelemetryCell(r, c)).join('');
-      const cpCells  = this.includedCpFields.map(f => {
-        const val = r.CustomProps ? (r.CustomProps[f] ?? '') : '';
-        return val
-          ? `<td class="cp-cell">${escHtml(val)}</td>`
+      const dispNode  = SwHubCloak.maskNode(r.Node);
+      const dispIp    = SwHubCloak.maskIp(r.IPAddress);
+      const dispCap   = SwHubCloak.maskInterfaceCaption(r.Caption);
+      const telCells  = telCols.map(c => this.renderTelemetryCell(r, c)).join('');
+      const cpCells   = this.includedCpFields.map(f => {
+        const rawVal  = r.CustomProps ? (r.CustomProps[f] ?? '') : '';
+        const dispVal = SwHubCloak.maskCpValue(rawVal);
+        return dispVal
+          ? `<td class="cp-cell">${escHtml(dispVal)}</td>`
           : `<td class="cp-cell cp-cell-empty">-</td>`;
       }).join('');
 
@@ -1534,9 +1847,9 @@ const IfSearchUI = {
             </button>
           </td>
           <td><span class="sw-pill ${statusCls}">${escHtml(r.StatusText || r.StatusCode)}</span></td>
-          <td><strong>${escHtml(r.Node)}</strong></td>
-          <td class="mono-cell">${escHtml(r.IPAddress)}</td>
-          <td class="caption-cell">${escHtml(r.Caption)}</td>
+          <td><strong>${escHtml(dispNode)}</strong></td>
+          <td class="mono-cell">${escHtml(dispIp)}</td>
+          <td class="caption-cell">${escHtml(dispCap)}</td>
           <td>${escHtml(r.Vendor)}</td>
           ${telCells}
           ${cpCells}
@@ -1548,7 +1861,7 @@ const IfSearchUI = {
             <td colspan="${totalColSpan}">
               <div class="ifs-inline-chart-box">
                 <div class="ifs-graph-card-head">
-                  <strong>${escHtml(r.Node)} &mdash; ${escHtml(r.Caption)}</strong>
+                  <strong>${escHtml(dispNode)} &mdash; ${escHtml(dispCap)}</strong>
                   <button type="button" class="btn-row-graph" onclick="IfSearchUI.toggleInlineGraph(${id})">&times; Close</button>
                 </div>
                 <div id="ifs-inline-chart-${id}"></div>
@@ -1571,10 +1884,15 @@ const IfSearchUI = {
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {
+  SwHubCloak.ensureToggleButton();
   SwHubUI.log('Initializing SW-Hub Web Console...');
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') SwHubUI.closeCreditsModal();
+    if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'c') {
+      e.preventDefault();
+      SwHubCloak.toggle();
+    }
   });
 
   ['disc-caption', 'disc-vendor', 'disc-model', 'disc-firmware'].forEach(id => {

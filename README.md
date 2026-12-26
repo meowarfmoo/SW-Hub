@@ -112,6 +112,7 @@ C:\Dev\SW-Hub\
   * Polling-cycle-aware (`StatCollection`) zero-dependency SVG graphing (Bandwidth, Utilization %, Errors, Discards, Packets) with inline row expand, multi-interface Graph Grid, Combined Total bandwidth rollup, and Hide Idle / Hide Flatlined toggles.
   * Cross-module **Send to Discovery** handoff to jump straight from selected interfaces to Interface Discovery with unique nodes pre-populated.
 * [x] **Roadmap Preview Modules:** 5 `v0.1.0-preview` placeholders wired into the sidebar with a clean "Coming Soon" stage.
+* [x] **Cloak / Demo Mode (`Alt+Shift+C`):** One-click top-bar sanitization that deterministically masks server names, node captions, IPv4 addresses (RFC 5737), interface descriptions, Custom Properties, and console/log output for clean screenshots and live demos while locking live Commits.
 
 ### Queued Next
 * [ ] **Explorer QoL (Phase 2):** Saved search presets (localStorage + JSON export/import), quick-click pill filtering, client-side CSV / single PNG / stitched Grid PNG exports, and optional row-click selection.

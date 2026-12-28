@@ -599,8 +599,9 @@ function Invoke-ViewsAction {
         PassThru = $true
     }
 
-    $serverName = $script:Session.OrionServer
-    if ($Action -ne 'ListArchives') {
+$serverName = $script:Session.OrionServer
+    $needsSwis  = ($Action -ne 'ListArchives') -and (-not ($Action -eq 'GetViewLayout' -and $Body -and $Body.archiveName))
+    if ($needsSwis) {
         $conn = Get-SwHubActiveSwis
         $invokeArgs.SwisConnection = $conn.Swis
         $serverName = $conn.TargetServer
@@ -609,13 +610,15 @@ function Invoke-ViewsAction {
     if ($Body) {
         if ($Body.searchText)     { $invokeArgs.SearchText     = [string]$Body.searchText }
         if ($Body.viewIds)        { $invokeArgs.ViewIds        = @($Body.viewIds | ForEach-Object { [int]$_ }) }
+        if ($Body.viewId)         { $invokeArgs.ViewId         = [int]$Body.viewId }
+        if ($Body.viewKey)        { $invokeArgs.ViewKey        = [string]$Body.viewKey }
         if ($Body.exportAll)      { $invokeArgs.ExportAll      = $true }
         if ($Body.archiveName)    { $invokeArgs.ArchiveName    = [string]$Body.archiveName }
         if ($Body.selectedKeys)   { $invokeArgs.SelectedKeys   = @($Body.selectedKeys | ForEach-Object { [string]$_ }) }
         if ($Body.conflictPolicy) { $invokeArgs.ConflictPolicy = [string]$Body.conflictPolicy }
         if ($Body.commit)         { $invokeArgs.Commit         = $true }
     }
-
+    
     $sw  = [System.Diagnostics.Stopwatch]::StartNew()
     $res = & $scriptPath @invokeArgs
     $sw.Stop()
@@ -798,6 +801,12 @@ function Invoke-RequestRouter {
         if ($method -eq "POST" -and $path -eq "/api/modules/views/import") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ImportViews" -Body $body)
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/views/layout") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "GetViewLayout" -Body $body)
             return
         }
 

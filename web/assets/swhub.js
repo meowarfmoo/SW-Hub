@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Engage cloaking device." - Frontend controller for SW-Hub (Views + Cloak).
+// "Engage cloaking device." - Frontend controller for SW-Hub (Views Blueprint + 3-Zone Topbar).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -94,18 +94,30 @@ const SwHubCloak = {
   IP_PREFIXES: ['198.51.100', '203.0.113', '192.0.2'],
 
   ensureToggleButton() {
-    if (document.getElementById('btn-cloak-toggle')) return;
+    // 1. Split topbar into 3 anchored zones so resizing the server pill never shifts buttons
+    const topbar   = document.querySelector('.sw-topbar');
+    const rightBox = document.querySelector('.sw-topbar-right');
     const connPill = document.getElementById('conn-pill');
-    if (!connPill || !connPill.parentNode) return;
 
-    const btn = document.createElement('button');
-    btn.id = 'btn-cloak-toggle';
-    btn.type = 'button';
-    btn.className = 'sw-btn sw-btn-cloak';
-    btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, descriptions, views, and CPs for screenshots or live demos (Alt+Shift+C)';
-    btn.innerHTML = '<span class="cloak-dot"></span><span id="cloak-btn-label">Cloak: OFF</span>';
-    btn.addEventListener('click', () => this.toggle());
-    connPill.parentNode.insertBefore(btn, connPill);
+    if (topbar && rightBox && connPill && !document.getElementById('sw-topbar-center')) {
+      const centerBox = document.createElement('div');
+      centerBox.id = 'sw-topbar-center';
+      centerBox.className = 'sw-topbar-center';
+      centerBox.appendChild(connPill);
+      topbar.insertBefore(centerBox, rightBox);
+    }
+
+    // 2. Insert fixed-width Cloak toggle at the start of the right button group
+    if (rightBox && !document.getElementById('btn-cloak-toggle')) {
+      const btn = document.createElement('button');
+      btn.id = 'btn-cloak-toggle';
+      btn.type = 'button';
+      btn.className = 'sw-btn sw-btn-cloak';
+      btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, descriptions, views, and CPs for screenshots or live demos (Alt+Shift+C)';
+      btn.innerHTML = '<span class="cloak-dot"></span><span id="cloak-btn-label">Cloak: OFF</span>';
+      btn.addEventListener('click', () => this.toggle());
+      rightBox.insertBefore(btn, rightBox.firstChild);
+    }
   },
 
   maskServer(val) {
@@ -296,6 +308,7 @@ const SwHubCloak = {
     if (document.getElementById('stage-manage-orionviews')) {
       ViewsUI.renderViewsTable();
       ViewsUI.renderPreviewTable();
+      ViewsUI.rerenderLayoutModal();
     }
 
     SwHubUI.log(
@@ -1918,7 +1931,7 @@ const IfSearchUI = {
 };
 // #endregion 04B. MODULE CONTROLLER - INTERFACE EXPLORER, TELEMETRY & GRAPHING (M3A+)
 
-// #region 04C. MODULE CONTROLLER - ORION VIEWS IMPORT / EXPORT MANAGER
+// #region 04C. MODULE CONTROLLER - ORION VIEWS IMPORT / EXPORT & WIREFRAME BLUEPRINT
 const ViewsUI = {
   activeTab: 'export',
   viewsLoaded: false,
@@ -1935,129 +1948,159 @@ const ViewsUI = {
   visiblePreviewRows: [],
   selectedPreviewKeys: new Set(),
   lastPreviewIdx: null,
+  lastLayoutData: null,
 
   ensureStage() {
-    if (document.getElementById('stage-manage-orionviews')) return;
-    const generic = document.getElementById('stage-generic');
-    if (!generic || !generic.parentNode) return;
+    if (!document.getElementById('stage-manage-orionviews')) {
+      const generic = document.getElementById('stage-generic');
+      if (generic && generic.parentNode) {
+        const stage = document.createElement('div');
+        stage.id = 'stage-manage-orionviews';
+        stage.className = 'hidden';
+        stage.innerHTML = `
+          <div class="views-tab-bar">
+            <button type="button" class="views-tab-btn active" id="views-tab-export" onclick="ViewsUI.switchTab('export')">1. Browse &amp; Export Live Views</button>
+            <button type="button" class="views-tab-btn" id="views-tab-import" onclick="ViewsUI.switchTab('import')">2. Local Archives &amp; Dry-Run Import (<span id="views-archive-count">0</span>)</button>
+            <span class="views-credit-note">Powered by Marc Netterfield's (mesverrum) ViewExporter / ViewImporter engine</span>
+          </div>
 
-    const stage = document.createElement('div');
-    stage.id = 'stage-manage-orionviews';
-    stage.className = 'hidden';
-    stage.innerHTML = `
-      <div class="views-tab-bar">
-        <button type="button" class="views-tab-btn active" id="views-tab-export" onclick="ViewsUI.switchTab('export')">1. Browse &amp; Export Live Views</button>
-        <button type="button" class="views-tab-btn" id="views-tab-import" onclick="ViewsUI.switchTab('import')">2. Local Archives &amp; Dry-Run Import (<span id="views-archive-count">0</span>)</button>
-        <span class="views-credit-note">Powered by Marc Netterfield's (mesverrum) ViewExporter / ViewImporter engine</span>
-      </div>
+          <!-- TAB 1: EXPORT LIVE VIEWS -->
+          <div id="views-pane-export">
+            <div class="sw-panel">
+              <div class="panel-header">
+                <div class="panel-header-left">
+                  <h2>Live Orion Classic Views</h2>
+                  <span class="sw-tag sw-tag-blue" id="views-live-count">0 views</span>
+                </div>
+                <div class="panel-header-right">
+                  <button type="button" class="sw-btn sw-btn-secondary" onclick="ViewsUI.loadLiveViews(true)">Refresh Views</button>
+                  <button type="button" class="sw-btn sw-btn-primary" id="btn-views-export-sel" disabled onclick="ViewsUI.exportViews(false)">Export Selected (0)</button>
+                  <button type="button" class="sw-btn btn-handoff" id="btn-views-export-all" onclick="ViewsUI.exportViews(true)">Export All Views (.zip)</button>
+                </div>
+              </div>
 
-      <!-- TAB 1: EXPORT LIVE VIEWS -->
-      <div id="views-pane-export">
-        <div class="sw-panel">
-          <div class="panel-header">
-            <div class="panel-header-left">
-              <h2>Live Orion Classic Views</h2>
-              <span class="sw-tag sw-tag-blue" id="views-live-count">0 views</span>
-            </div>
-            <div class="panel-header-right">
-              <button type="button" class="sw-btn sw-btn-secondary" onclick="ViewsUI.loadLiveViews(true)">Refresh Views</button>
-              <button type="button" class="sw-btn sw-btn-primary" id="btn-views-export-sel" disabled onclick="ViewsUI.exportViews(false)">Export Selected (0)</button>
-              <button type="button" class="sw-btn btn-handoff" id="btn-views-export-all" onclick="ViewsUI.exportViews(true)">Export All Views (.zip)</button>
+              <div class="table-toolbar">
+                <input type="text" id="views-filter" class="toolbar-search" placeholder="Filter by View Title, ViewGroup, Type, or ViewID..." oninput="ViewsUI.renderViewsTable()" />
+                <span class="scan-status-text" id="views-export-status">Select individual views (Shift+Click supported) or click Layout to preview any view's blueprint.</span>
+              </div>
+
+              <div class="table-wrap">
+                <table class="sw-table" id="views-live-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input type="checkbox" id="views-master-check" onchange="ViewsUI.toggleMasterViewCheck(this)" /></th>
+                      <th style="width:74px;">Preview</th>
+                      <th class="sortable" onclick="ViewsUI.sortViews('ViewID')">ViewID</th>
+                      <th class="sortable" onclick="ViewsUI.sortViews('ViewGroupName')">View Group</th>
+                      <th class="sortable" onclick="ViewsUI.sortViews('ViewTitle')">View Title</th>
+                      <th class="sortable" onclick="ViewsUI.sortViews('ViewType')">Type</th>
+                      <th class="sortable" onclick="ViewsUI.sortViews('Columns')">Cols</th>
+                      <th class="sortable" onclick="ViewsUI.sortViews('ResourceCount')">Resources</th>
+                    </tr>
+                  </thead>
+                  <tbody id="views-live-tbody">
+                    <tr><td colspan="8" class="empty-state">Loading live Orion views...</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
-          <div class="table-toolbar">
-            <input type="text" id="views-filter" class="toolbar-search" placeholder="Filter by View Title, ViewGroup, Type, or ViewID..." oninput="ViewsUI.renderViewsTable()" />
-            <span class="scan-status-text" id="views-export-status">Select individual views (Shift+Click supported) or click Export All Views.</span>
-          </div>
+          <!-- TAB 2: ARCHIVES & DRY-RUN IMPORT -->
+          <div id="views-pane-import" class="hidden">
+            <div class="sw-panel">
+              <div class="panel-header">
+                <div class="panel-header-left">
+                  <h2>Local View Archives (<code>exports/views/</code>)</h2>
+                  <span class="sw-tag sw-tag-neutral" id="views-arch-badge">0 archives</span>
+                </div>
+                <div class="panel-header-right">
+                  <input type="file" id="views-upload-input" accept=".zip" class="hidden" onchange="ViewsUI.uploadArchive(this)" />
+                  <button type="button" class="sw-btn sw-btn-secondary" onclick="document.getElementById('views-upload-input').click()">Upload Existing .zip</button>
+                  <button type="button" class="sw-btn sw-btn-secondary" onclick="ViewsUI.loadArchives()">Refresh List</button>
+                </div>
+              </div>
+              <div class="panel-body tight" id="views-archives-list">
+                <div class="empty-state">No .zip view archives found in exports/views/ yet.</div>
+              </div>
+            </div>
 
-          <div class="table-wrap">
-            <table class="sw-table" id="views-live-table">
-              <thead>
-                <tr>
-                  <th class="col-check"><input type="checkbox" id="views-master-check" onchange="ViewsUI.toggleMasterViewCheck(this)" /></th>
-                  <th class="sortable" onclick="ViewsUI.sortViews('ViewID')">ViewID</th>
-                  <th class="sortable" onclick="ViewsUI.sortViews('ViewGroupName')">View Group</th>
-                  <th class="sortable" onclick="ViewsUI.sortViews('ViewTitle')">View Title</th>
-                  <th class="sortable" onclick="ViewsUI.sortViews('ViewType')">Type</th>
-                  <th class="sortable" onclick="ViewsUI.sortViews('Columns')">Cols</th>
-                  <th class="sortable" onclick="ViewsUI.sortViews('ResourceCount')">Resources</th>
-                </tr>
-              </thead>
-              <tbody id="views-live-tbody">
-                <tr><td colspan="7" class="empty-state">Loading live Orion views...</td></tr>
-              </tbody>
-            </table>
+            <div class="sw-panel" id="views-preview-panel">
+              <div class="panel-header">
+                <div class="panel-header-left">
+                  <h2 id="views-preview-title">Dry-Run Import Preview</h2>
+                  <span class="sw-tag sw-tag-warn" id="views-preview-badge">DRY-RUN</span>
+                </div>
+                <div class="panel-header-right">
+                  <label class="ifs-graph-label">If View Exists:
+                    <select id="views-conflict-policy" class="ifs-graph-select">
+                      <option value="Skip" selected>Skip Existing (Safest)</option>
+                      <option value="CreateCopy">Create Restored Copy</option>
+                      <option value="Add">Append Resources to Existing</option>
+                      <option value="Replace">Replace Existing Resources</option>
+                    </select>
+                  </label>
+                  <button type="button" class="sw-btn sw-btn-primary" id="btn-views-import" disabled onclick="ViewsUI.commitImport()">Import Selected (0)</button>
+                </div>
+              </div>
+
+              <div class="table-toolbar">
+                <input type="text" id="views-preview-filter" class="toolbar-search" placeholder="Filter archive views by Title, Group, Type, or Status..." oninput="ViewsUI.renderPreviewTable()" />
+                <span class="scan-status-text" id="views-import-status">Click "Preview / Import" on any archive above to inspect its contents safely before importing.</span>
+              </div>
+
+              <div class="table-wrap">
+                <table class="sw-table">
+                  <thead>
+                    <tr>
+                      <th class="col-check"><input type="checkbox" id="views-preview-master" onchange="ViewsUI.toggleMasterPreviewCheck(this)" /></th>
+                      <th style="width:74px;">Preview</th>
+                      <th>Status</th>
+                      <th>Archive Group</th>
+                      <th>View Title</th>
+                      <th>Type</th>
+                      <th>Resources</th>
+                      <th>Details</th>
+                    </tr>
+                  </thead>
+                  <tbody id="views-preview-tbody">
+                    <tr><td colspan="8" class="empty-state">Select a .zip archive above to run a Dry-Run comparison against the active Orion server.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+        generic.parentNode.insertBefore(stage, generic);
+      }
+    }
+
+    if (!document.getElementById('view-layout-modal')) {
+      const modal = document.createElement('div');
+      modal.id = 'view-layout-modal';
+      modal.className = 'credits-modal-backdrop hidden';
+      modal.innerHTML = `
+        <div class="vl-modal-card" role="dialog" aria-modal="true" aria-labelledby="vl-modal-title">
+          <div class="vl-modal-header">
+            <div class="vl-header-left">
+              <div class="vl-kicker" id="vl-modal-kicker">WIREFRAME BLUEPRINT</div>
+              <h3 class="vl-title" id="vl-modal-title">View Layout Preview</h3>
+            </div>
+            <div class="vl-header-badges" id="vl-header-badges"></div>
+            <button type="button" class="credits-close-btn" onclick="ViewsUI.closeLayoutModal()" title="Close (Esc)">&times;</button>
+          </div>
+          <div class="vl-modal-body" id="vl-modal-body"></div>
+          <div class="credits-modal-footer">
+            <span class="credits-footer-note">Estimated layout built from real column widths &amp; widget placements (no live Orion widget data queried)</span>
+            <button type="button" class="btn-secondary" onclick="ViewsUI.closeLayoutModal()">Close</button>
           </div>
         </div>
-      </div>
-
-      <!-- TAB 2: ARCHIVES & DRY-RUN IMPORT -->
-      <div id="views-pane-import" class="hidden">
-        <div class="sw-panel">
-          <div class="panel-header">
-            <div class="panel-header-left">
-              <h2>Local View Archives (<code>exports/views/</code>)</h2>
-              <span class="sw-tag sw-tag-neutral" id="views-arch-badge">0 archives</span>
-            </div>
-            <div class="panel-header-right">
-              <input type="file" id="views-upload-input" accept=".zip" class="hidden" onchange="ViewsUI.uploadArchive(this)" />
-              <button type="button" class="sw-btn sw-btn-secondary" onclick="document.getElementById('views-upload-input').click()">Upload Existing .zip</button>
-              <button type="button" class="sw-btn sw-btn-secondary" onclick="ViewsUI.loadArchives()">Refresh List</button>
-            </div>
-          </div>
-          <div class="panel-body tight" id="views-archives-list">
-            <div class="empty-state">No .zip view archives found in exports/views/ yet.</div>
-          </div>
-        </div>
-
-        <div class="sw-panel" id="views-preview-panel">
-          <div class="panel-header">
-            <div class="panel-header-left">
-              <h2 id="views-preview-title">Dry-Run Import Preview</h2>
-              <span class="sw-tag sw-tag-warn" id="views-preview-badge">DRY-RUN</span>
-            </div>
-            <div class="panel-header-right">
-              <label class="ifs-graph-label">If View Exists:
-                <select id="views-conflict-policy" class="ifs-graph-select">
-                  <option value="Skip" selected>Skip Existing (Safest)</option>
-                  <option value="CreateCopy">Create Restored Copy</option>
-                  <option value="Add">Append Resources to Existing</option>
-                  <option value="Replace">Replace Existing Resources</option>
-                </select>
-              </label>
-              <button type="button" class="sw-btn sw-btn-primary" id="btn-views-import" disabled onclick="ViewsUI.commitImport()">Import Selected (0)</button>
-            </div>
-          </div>
-
-          <div class="table-toolbar">
-            <input type="text" id="views-preview-filter" class="toolbar-search" placeholder="Filter archive views by Title, Group, Type, or Status..." oninput="ViewsUI.renderPreviewTable()" />
-            <span class="scan-status-text" id="views-import-status">Click "Preview / Import" on any archive above to inspect its contents safely before importing.</span>
-          </div>
-
-          <div class="table-wrap">
-            <table class="sw-table">
-              <thead>
-                <tr>
-                  <th class="col-check"><input type="checkbox" id="views-preview-master" onchange="ViewsUI.toggleMasterPreviewCheck(this)" /></th>
-                  <th>Status</th>
-                  <th>Archive Group</th>
-                  <th>View Title</th>
-                  <th>Type</th>
-                  <th>Resources</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody id="views-preview-tbody">
-                <tr><td colspan="7" class="empty-state">Select a .zip archive above to run a Dry-Run comparison against the active Orion server.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    `;
-
-    generic.parentNode.insertBefore(stage, generic);
+      `;
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) this.closeLayoutModal();
+      });
+      document.body.appendChild(modal);
+    }
   },
 
   switchTab(tab) {
@@ -2125,6 +2168,7 @@ const ViewsUI = {
   },
 
   handleViewRowClick(e, idx, viewId) {
+    if (e.target.closest('button')) return;
     const id = Number(viewId);
     const isCb = (e.target.type === 'checkbox');
     const targetState = isCb ? e.target.checked : !this.selectedViewIds.has(id);
@@ -2179,7 +2223,7 @@ const ViewsUI = {
     this.updateExportButton();
 
     if (list.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No matching Orion views.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No matching Orion views.</td></tr>';
       return;
     }
 
@@ -2191,6 +2235,7 @@ const ViewsUI = {
       if (isSel) tr.classList.add('row-selected');
       tr.innerHTML = `
         <td class="col-check"><input type="checkbox" ${isSel ? 'checked' : ''} /></td>
+        <td><button type="button" class="btn-row-graph" onclick="event.stopPropagation(); ViewsUI.openLayoutPreview({ viewId: ${id} })" title="Preview estimated column &amp; widget layout">Layout</button></td>
         <td class="mono-cell">${id}</td>
         <td>${escHtml(SwHubCloak.maskViewGroup(v.ViewGroupName))}</td>
         <td><strong>${escHtml(SwHubCloak.maskViewTitle(v.ViewTitle))}</strong></td>
@@ -2305,13 +2350,13 @@ const ViewsUI = {
     const tbody  = document.getElementById('views-preview-tbody');
     setTextIfExists('views-preview-title', `Dry-Run Preview: ${archiveName}`);
     status.textContent = `Unpacking ${archiveName} and checking against live Orion.Views...`;
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Inspecting archive...</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Inspecting archive...</td></tr>';
 
     try {
       const res = await SwHubApi.postJson('/api/modules/views/preview', { archiveName });
       if (!res.ok) {
         status.textContent = `Preview failed: ${SwHubCloak.maskFreeText(res.error)}`;
-        tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Error: ${escHtml(SwHubCloak.maskFreeText(res.error))}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Error: ${escHtml(SwHubCloak.maskFreeText(res.error))}</td></tr>`;
         return;
       }
 
@@ -2348,6 +2393,7 @@ const ViewsUI = {
   },
 
   handlePreviewRowClick(e, idx, key) {
+    if (e.target.closest('button')) return;
     const isCb = (e.target.type === 'checkbox');
     const targetState = isCb ? e.target.checked : !this.selectedPreviewKeys.has(key);
 
@@ -2386,7 +2432,7 @@ const ViewsUI = {
     this.updateImportButton();
 
     if (list.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No matching views in preview.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="empty-state">No matching views in preview.</td></tr>';
       return;
     }
 
@@ -2401,6 +2447,7 @@ const ViewsUI = {
       if (isSel) tr.classList.add('row-selected');
       tr.innerHTML = `
         <td class="col-check"><input type="checkbox" ${isSel ? 'checked' : ''} /></td>
+        <td><button type="button" class="btn-row-graph vl-preview-trigger" title="Preview estimated column &amp; widget layout from backup">Layout</button></td>
         <td><span class="sw-pill ${pillCls}">${escHtml(r.Status)}</span></td>
         <td>${escHtml(SwHubCloak.maskViewGroup(r.ViewGroupName))}</td>
         <td><strong>${escHtml(SwHubCloak.maskViewTitle(r.ViewTitle))}</strong></td>
@@ -2408,10 +2455,233 @@ const ViewsUI = {
         <td class="mono-cell">${r.ResourceCount || 0}</td>
         <td class="mono-cell">${escHtml(SwHubCloak.maskFreeText(r.Message || ''))}</td>
       `;
+      tr.querySelector('.vl-preview-trigger').addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openLayoutPreview({ archiveName: this.activeArchive, viewKey: r.Key });
+      });
       tr.addEventListener('click', (e) => this.handlePreviewRowClick(e, idx, r.Key));
       tbody.appendChild(tr);
     });
   },
+
+  // #region 04C-1. VIEW WIREFRAME LAYOUT PREVIEW MODAL
+  async openLayoutPreview(opts) {
+    this.ensureStage();
+    const modal = document.getElementById('view-layout-modal');
+    const body  = document.getElementById('vl-modal-body');
+    const badges = document.getElementById('vl-header-badges');
+
+    setTextIfExists('vl-modal-kicker', opts.archiveName ? `ARCHIVE WIREFRAME • ${opts.archiveName}` : 'LIVE ORION VIEW WIREFRAME');
+    setTextIfExists('vl-modal-title', 'Loading layout blueprint...');
+    badges.innerHTML = '';
+    body.innerHTML = '<div class="swhub-chart-loading">Building column &amp; widget wireframe...</div>';
+    modal.classList.remove('hidden');
+
+    try {
+      const res = await SwHubApi.postJson('/api/modules/views/layout', opts);
+      if (!res.ok) {
+        body.innerHTML = `<div class="swhub-chart-empty">Could not load layout: ${escHtml(SwHubCloak.maskFreeText(res.error))}</div>`;
+        return;
+      }
+      this.lastLayoutData = res.data;
+      this.renderLayoutBlueprint(res.data);
+    } catch (err) {
+      body.innerHTML = `<div class="swhub-chart-empty">Network error: ${escHtml(err.message)}</div>`;
+    }
+  },
+
+  rerenderLayoutModal() {
+    const modal = document.getElementById('view-layout-modal');
+    if (modal && !modal.classList.contains('hidden') && this.lastLayoutData) {
+      this.renderLayoutBlueprint(this.lastLayoutData);
+    }
+  },
+
+  closeLayoutModal() {
+    const modal = document.getElementById('view-layout-modal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  buildWidgetSkeleton(kind) {
+    switch (kind) {
+      case 'chart':
+        return `
+          <svg class="vl-skel-svg" viewBox="0 0 200 44" preserveAspectRatio="none">
+            <path d="M0,36 L25,28 L55,32 L85,14 L115,22 L148,10 L178,18 L200,8 L200,44 L0,44 Z" fill="rgba(0,115,174,0.14)" />
+            <polyline points="0,36 25,28 55,32 85,14 115,22 148,10 178,18 200,8" fill="none" stroke="#0073ae" stroke-width="2" />
+            <polyline points="0,40 30,35 65,37 95,26 130,30 165,24 200,20" fill="none" stroke="#f99d1c" stroke-width="1.6" />
+          </svg>`;
+      case 'table':
+        return `
+          <div class="vl-skel-table">
+            <div class="vl-skel-th"></div>
+            <div class="vl-skel-tr"></div>
+            <div class="vl-skel-tr alt"></div>
+            <div class="vl-skel-tr"></div>
+          </div>`;
+      case 'html':
+        return `<div class="vl-skel-html"><span>&lt;/&gt;</span> Custom HTML / Script Widget</div>`;
+      case 'gauge':
+        return `
+          <div class="vl-skel-gauge">
+            <svg viewBox="0 0 80 42" width="76" height="40">
+              <path d="M10,36 A30,30 0 0,1 70,36" fill="none" stroke="#e2e8f0" stroke-width="7" stroke-linecap="round" />
+              <path d="M10,36 A30,30 0 0,1 55,11" fill="none" stroke="#28a745" stroke-width="7" stroke-linecap="round" />
+            </svg>
+            <div class="vl-skel-gauge-bars"><span></span><span style="width:70%"></span></div>
+          </div>`;
+      case 'tree':
+        return `
+          <div class="vl-skel-tree">
+            <div class="vl-tree-l1"></div>
+            <div class="vl-tree-l2"></div>
+            <div class="vl-tree-l2" style="width:62%"></div>
+            <div class="vl-tree-l1" style="width:74%"></div>
+          </div>`;
+      case 'map':
+        return `
+          <svg class="vl-skel-svg" viewBox="0 0 200 44">
+            <line x1="35" y1="22" x2="100" y2="12" stroke="#94a3b8" stroke-width="1.5" />
+            <line x1="100" y1="12" x2="165" y2="22" stroke="#94a3b8" stroke-width="1.5" />
+            <line x1="35" y1="22" x2="100" y2="34" stroke="#94a3b8" stroke-width="1.5" />
+            <line x1="100" y1="34" x2="165" y2="22" stroke="#94a3b8" stroke-width="1.5" />
+            <circle cx="35" cy="22" r="5" fill="#28a745" />
+            <circle cx="100" cy="12" r="6" fill="#0073ae" />
+            <circle cx="100" cy="34" r="5" fill="#f99d1c" />
+            <circle cx="165" cy="22" r="5" fill="#28a745" />
+          </svg>`;
+      case 'kpi':
+        return `
+          <div class="vl-skel-kpi">
+            <div><span></span></div><div><span></span></div><div><span></span></div>
+          </div>`;
+      default:
+        return `
+          <div class="vl-skel-generic">
+            <div style="width:85%"></div>
+            <div style="width:65%"></div>
+            <div style="width:74%"></div>
+          </div>`;
+    }
+  },
+
+  renderLayoutBlueprint(d) {
+    const body   = document.getElementById('vl-modal-body');
+    const badges = document.getElementById('vl-header-badges');
+
+    const dispTitle = SwHubCloak.maskViewTitle(d.ViewTitle);
+    const dispGroup = SwHubCloak.maskViewGroup(d.ViewGroupName);
+    const srcLabel  = (d.Source === 'archive')
+      ? `ARCHIVE • ${d.ArchiveName}`
+      : `LIVE ORION VIEW • ViewID ${d.ViewID}`;
+
+    setTextIfExists('vl-modal-kicker', `${srcLabel} • Group: ${dispGroup}`);
+    setTextIfExists('vl-modal-title', dispTitle);
+
+    const resList = asArray(d.Resources);
+    const badgeParts = [
+      `<span class="sw-tag sw-tag-blue">${escHtml(d.ViewType || 'Classic View')}</span>`,
+      `<span class="sw-tag sw-tag-neutral">${d.Columns} Col${d.Columns === 1 ? '' : 's'} &bull; ${resList.length} Widget${resList.length === 1 ? '' : 's'}</span>`
+    ];
+    if (d.NOCView) {
+      badgeParts.push(`<span class="sw-tag sw-tag-warn">NOC VIEW${d.NOCInterval ? ` (${d.NOCInterval}s)` : ''}</span>`);
+    }
+    if (d.HasCondition) {
+      badgeParts.push(`<span class="sw-tag sw-tag-warn">VIEW LIMITATION</span>`);
+    }
+    badges.innerHTML = badgeParts.join('');
+
+    // Build proportional CSS grid columns from Orion's Column1Width..Column6Width
+    const colCount = Math.max(1, Number(d.Columns) || 1);
+    const rawWidths = asArray(d.ColumnWidths).slice(0, colCount).map(w => Number(w) || 0);
+    const hasCustomWidths = rawWidths.some(w => w > 0);
+    const fallbackWidth = Math.round(rawWidths.filter(w => w > 0).reduce((a, b) => a + b, 0) / Math.max(1, rawWidths.filter(w => w > 0).length)) || 450;
+    const gridTemplate = rawWidths.map(w => {
+      const weight = hasCustomWidths ? Math.max(180, w || fallbackWidth) : 1;
+      return `minmax(180px, ${weight}fr)`;
+    }).join(' ');
+
+    // Bucket resources by column
+    const byCol = Array.from({ length: colCount }, () => []);
+    resList.forEach(r => {
+      const idx = Math.max(0, Math.min(colCount - 1, (Number(r.ViewColumn) || 1) - 1));
+      byCol[idx].push(r);
+    });
+
+    // Optional left ViewGroup tab rail when the view belongs to a multi-tab ViewGroup
+    const tabs = asArray(d.GroupTabs);
+    let tabRailHtml = '';
+    if (tabs.length > 1) {
+      const tabBtns = tabs.map((t, tIdx) => {
+        const tLabel = SwHubCloak.maskViewTitle(t.ViewTitle);
+        return `<button type="button" class="vl-group-tab ${t.IsCurrent ? 'active' : ''}" data-tab-idx="${tIdx}">${escHtml(tLabel)}</button>`;
+      }).join('');
+      tabRailHtml = `
+        <aside class="vl-tab-rail">
+          <div class="vl-tab-rail-head">${escHtml(dispGroup)}</div>
+          ${tabBtns}
+        </aside>`;
+    }
+
+    const colsHtml = byCol.map((widgets, cIdx) => {
+      const widthPx = rawWidths[cIdx] > 0 ? `${rawWidths[cIdx]}px` : 'Auto';
+      const cards = widgets.length === 0
+        ? '<div class="vl-col-empty">Empty column</div>'
+        : widgets.map(w => {
+            const wTitle = SwHubCloak.enabled ? SwHubCloak.maskFreeText(w.ResourceTitle || w.ResourceName || 'Widget') : (w.ResourceTitle || w.ResourceName || 'Widget');
+            const wSub   = SwHubCloak.enabled ? SwHubCloak.maskFreeText(w.ResourceSubTitle || '') : (w.ResourceSubTitle || '');
+            const fileShort = String(w.ResourceFile || '').split(/[\\/]/).pop() || w.ResourceName || '';
+            return `
+              <div class="vl-widget-card" title="${escHtml(w.ResourceFile || w.ResourceName || '')}">
+                <div class="vl-widget-head">
+                  <div class="vl-widget-title">${escHtml(wTitle)}</div>
+                  <span class="vl-widget-kind">${escHtml(w.Kind || 'widget')}</span>
+                </div>
+                ${wSub ? `<div class="vl-widget-sub">${escHtml(wSub)}</div>` : ''}
+                <div class="vl-widget-body">${this.buildWidgetSkeleton(w.Kind)}</div>
+                ${fileShort ? `<div class="vl-widget-foot">${escHtml(fileShort)}</div>` : ''}
+              </div>`;
+          }).join('');
+
+      return `
+        <div class="vl-column">
+          <div class="vl-col-header">Column ${cIdx + 1} <span>(${widthPx} &bull; ${widgets.length})</span></div>
+          <div class="vl-col-stack">${cards}</div>
+        </div>`;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="vl-browser-frame">
+        <div class="vl-mock-orion-bar">
+          <span class="vl-mock-dot"></span>
+          <span class="vl-mock-title">${escHtml(dispTitle)}</span>
+          <span class="vl-mock-sub">${escHtml(dispGroup)}</span>
+        </div>
+        <div class="vl-canvas-shell ${tabs.length > 1 ? 'has-tabs' : ''}">
+          ${tabRailHtml}
+          <div class="vl-columns-grid" style="grid-template-columns: ${gridTemplate};">
+            ${colsHtml}
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Wire clickable sibling ViewGroup tabs to jump straight to that tab's wireframe
+    if (tabs.length > 1) {
+      body.querySelectorAll('.vl-group-tab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const t = tabs[Number(btn.dataset.tabIdx)];
+          if (!t || t.IsCurrent) return;
+          if (d.Source === 'archive') {
+            this.openLayoutPreview({ archiveName: d.ArchiveName, viewKey: t.Key });
+          } else {
+            this.openLayoutPreview({ viewId: Number(t.ViewID) });
+          }
+        });
+      });
+    }
+  },
+  // #endregion 04C-1. VIEW WIREFRAME LAYOUT PREVIEW MODAL
 
   async commitImport() {
     if (SwHubCloak.enabled) {
@@ -2478,7 +2748,7 @@ const ViewsUI = {
     }
   }
 };
-// #endregion 04C. MODULE CONTROLLER - ORION VIEWS IMPORT / EXPORT MANAGER
+// #endregion 04C. MODULE CONTROLLER - ORION VIEWS IMPORT / EXPORT & WIREFRAME BLUEPRINT
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {
@@ -2486,7 +2756,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   SwHubUI.log('Initializing SW-Hub Web Console...');
 
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') SwHubUI.closeCreditsModal();
+    if (e.key === 'Escape') {
+      SwHubUI.closeCreditsModal();
+      ViewsUI.closeLayoutModal();
+    }
     if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       SwHubCloak.toggle();

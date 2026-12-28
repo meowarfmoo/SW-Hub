@@ -1,7 +1,7 @@
 #HUB_META_NAME: Orion Views Import / Export
 #HUB_META_CATEGORY: Views
-#HUB_META_VERSION: 1.0.0
-#HUB_META_DESC: Browse, bulk-export (.zip), Dry-Run preview, and selectively import classic SolarWinds Orion views and resources.
+#HUB_META_VERSION: 1.1.0
+#HUB_META_DESC: Browse, wireframe-preview, bulk-export (.zip), Dry-Run compare, and selectively import classic SolarWinds Orion views and resources.
 #HUB_META_AUTHOR: Marc Netterfield (mesverrum) / wluther
 #HUB_META_THWACK: https://thwack.solarwinds.com/members/mesverrum
 #HUB_META_GITHUB: https://github.com/Mesverrum/MyPublicWork
@@ -10,19 +10,21 @@
 
 # ==============================================================================
 # modules/Views/Manage-OrionViews.ps1
-# "Ludicrous Speed, GO!" - Bulk Orion Classic Views Exporter & Dry-Run Importer.
+# "Ludicrous Speed, GO!" - Bulk Orion Classic Views Exporter, Wireframe Previewer & Dry-Run Importer.
 # Compatible with standalone Export-OrionViews.ps1 / Import-OrionViews.ps1 ZIPs.
 # ==============================================================================
 
 #region 01. PARAMETERS & INITIALIZATION
 [CmdletBinding()]
 param(
-    [ValidateSet('ListViews', 'ExportViews', 'ListArchives', 'PreviewArchive', 'ImportViews')]
+    [ValidateSet('ListViews', 'ExportViews', 'ListArchives', 'PreviewArchive', 'ImportViews', 'GetViewLayout')]
     [string]$Action = 'ListViews',
 
-    # Export / Filter options
+    # Export / Filter / Layout options
     [string]$SearchText,
     [int[]]$ViewIds,
+    [int]$ViewId,
+    [string]$ViewKey,
     [switch]$ExportAll,
 
     # Archive / Import options
@@ -86,6 +88,73 @@ function Get-ArchiveSafePath {
         throw "Archive '$safe' was not found in exports\views\."
     }
     return $full
+}
+
+function Get-WidgetWireframeKind {
+    param([string]$File, [string]$Name, [string]$Title)
+    $blob = "$File $Name $Title".ToLowerInvariant()
+    if ($blob -match 'customhtml|userhtml|html\.ascx')                            { return 'html' }
+    if ($blob -match 'chart|graph|traffic|bandwidth|percentutil|spark|perfstack') { return 'chart' }
+    if ($blob -match 'gauge|radial|dial|meter|availability')                      { return 'gauge' }
+    if ($blob -match 'map|atlas|topology|worldmap|orionmap')                      { return 'map' }
+    if ($blob -match 'tree|allnodes|groups|dependencies|hierarchy')               { return 'tree' }
+    if ($blob -match 'summary|kpi|count|status|details|propert')                  { return 'kpi' }
+    if ($blob -match 'query|swql|sql|table|list|top|event|alert|syslog|trap|log') { return 'table' }
+    return 'generic'
+}
+
+function ConvertFrom-ResourceXmlMeta {
+    param([string]$XmlString, [string]$FallbackName)
+    $clean = [string]$XmlString
+    if ($clean -match 'ampersand|doublequotes|linebreak') {
+        $clean = $clean -replace 'ampersand', '&amp;'
+        $clean = $clean -replace 'doublequotes', '&quot;'
+        $clean = $clean -replace 'linebreak', '&#xA;'
+    }
+
+    $col   = 1
+    $pos   = 1
+    $rName = ""
+    $rFile = ""
+    $title = $FallbackName
+    $sub   = ""
+    $pCnt  = 0
+
+    try {
+        [xml]$doc = $clean
+        $n = $doc.SelectSingleNode('/resource')
+        if ($n) {
+            if ($n.Attributes['column'])   { [void][int]::TryParse($n.Attributes['column'].Value, [ref]$col) }
+            if ($n.Attributes['position']) { [void][int]::TryParse($n.Attributes['position'].Value, [ref]$pos) }
+            if ($n.Attributes['name'])     { $rName = [string]$n.Attributes['name'].Value }
+            if ($n.Attributes['file'])     { $rFile = [string]$n.Attributes['file'].Value }
+            if ($n.Attributes['title'])    { $title = [string]$n.Attributes['title'].Value }
+            if ($n.Attributes['subtitle']) { $sub   = [string]$n.Attributes['subtitle'].Value }
+            $pCnt = @($n.SelectNodes('properties/property')).Count
+        }
+    } catch {
+        # Fallback regex parse if an older archive contains quirky characters
+        if ($clean -match 'column="(\d+)"')    { $col   = [int]$Matches[1] }
+        if ($clean -match 'position="(\d+)"')  { $pos   = [int]$Matches[1] }
+        if ($clean -match 'name="([^"]*)"')    { $rName = [System.Net.WebUtility]::HtmlDecode($Matches[1]) }
+        if ($clean -match 'file="([^"]*)"')    { $rFile = [System.Net.WebUtility]::HtmlDecode($Matches[1]) }
+        if ($clean -match 'title="([^"]*)"')   { $title = [System.Net.WebUtility]::HtmlDecode($Matches[1]) }
+        if ($clean -match 'subtitle="([^"]*)"'){ $sub   = [System.Net.WebUtility]::HtmlDecode($Matches[1]) }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($title)) { $title = if ($rName) { $rName } else { $FallbackName } }
+    if ($col -lt 1) { $col = 1 }
+
+    return [PSCustomObject]@{
+        ViewColumn       = $col
+        Position         = $pos
+        ResourceName     = $rName
+        ResourceFile     = $rFile
+        ResourceTitle    = $title
+        ResourceSubTitle = $sub
+        PropertyCount    = $pCnt
+        Kind             = (Get-WidgetWireframeKind -File $rFile -Name $rName -Title $title)
+    }
 }
 
 function Read-ArchiveViews {
@@ -227,7 +296,6 @@ ORDER BY ViewGroupName, ViewGroupPosition, ViewTitle
             $targetIds = @(Get-SwisData -SwisConnection $swis -Query "SELECT ViewID FROM Orion.Views WHERE ViewID IS NOT NULL")
         }
 
-        # Bulk-fetch metadata in 3 queries ("Ludicrous Speed" pattern from Marc's updated script)
         $allViewsRes = Invoke-SwisVerb -SwisConnection $swis -EntityName 'Orion.Reporting' -Verb 'ExecuteSQL' -Arguments @(
 @"
 SELECT viewgroup, v.viewid, RTRIM(ViewKey) AS ViewKey, RTRIM(ViewTitle) AS ViewTitle,
@@ -382,7 +450,6 @@ INNER JOIN Orion.Resources r ON r.ViewID = v.ViewID
         $archiveViews = @(Read-ArchiveViews -ZipPath $zipPath)
         $liveViews    = @(Get-SwisData -SwisConnection $swis -Query "SELECT ViewID, ViewTitle, ViewGroupName FROM Orion.Views")
 
-        # Build fast lookup key: "Group|Title" (case-insensitive)
         $liveMap = @{}
         foreach ($lv in $liveViews) {
             $lg = if ($lv.ViewGroupName) { ([string]$lv.ViewGroupName).Trim() } else { "" }
@@ -394,8 +461,8 @@ INNER JOIN Orion.Resources r ON r.ViewID = v.ViewID
         $previewRows = [System.Collections.Generic.List[object]]::new()
         foreach ($av in $archiveViews) {
             $k = "$($av.ViewGroupName.Trim().ToLowerInvariant())|$($av.ViewTitle.Trim().ToLowerInvariant())"
-            $exists   = $liveMap.ContainsKey($k)
-            $liveId   = if ($exists) { $liveMap[$k] } else { $null }
+            $exists = $liveMap.ContainsKey($k)
+            $liveId = if ($exists) { $liveMap[$k] } else { $null }
 
             $previewRows.Add([PSCustomObject]@{
                 Key            = $av.Key
@@ -582,6 +649,171 @@ INNER JOIN Orion.Resources r ON r.ViewID = v.ViewID
             SkippedCount  = $skippedCount
             FailedCount   = $failedCount
             Results       = @($results)
+        }
+    }
+
+    # ------------------------------------------------------------------
+    # ACTION 6: WIREFRAME LAYOUT BLUEPRINT (LIVE OR ARCHIVE)
+    # ------------------------------------------------------------------
+    'GetViewLayout' {
+        if (-not [string]::IsNullOrWhiteSpace($ArchiveName)) {
+            $zipPath      = Get-ArchiveSafePath -Name $ArchiveName
+            $archiveViews = @(Read-ArchiveViews -ZipPath $zipPath)
+            $target       = $archiveViews | Where-Object { $_.Key -eq $ViewKey } | Select-Object -First 1
+            if (-not $target) {
+                throw "View key '$ViewKey' not found in archive '$ArchiveName'."
+            }
+
+            $resList = [System.Collections.Generic.List[object]]::new()
+            foreach ($r in @($target.Resources)) {
+                $resList.Add((ConvertFrom-ResourceXmlMeta -XmlString $r.ResourceProperties -FallbackName $r.Name))
+            }
+
+            $maxCol  = 1
+            $colNum  = 0
+            [void][int]::TryParse([string]$target.Columns, [ref]$colNum)
+            if ($colNum -gt $maxCol) { $maxCol = $colNum }
+            foreach ($item in $resList) {
+                if ($item.ViewColumn -gt $maxCol) { $maxCol = $item.ViewColumn }
+            }
+            $maxCol = [Math]::Max(1, [Math]::Min($maxCol, 6))
+
+            $widths = @()
+            for ($c = 1; $c -le $maxCol; $c++) {
+                $wVal = 0
+                [void][int]::TryParse([string]($target."Column${c}Width"), [ref]$wVal)
+                $widths += $wVal
+            }
+
+            $tabs = @()
+            if (-not [string]::IsNullOrWhiteSpace($target.ViewGroupName)) {
+                $siblings = @($archiveViews | Where-Object { $_.ViewGroupName -eq $target.ViewGroupName } | Sort-Object { [int]($_.ViewGroupPosition -as [int]) }, ViewTitle)
+                foreach ($sib in $siblings) {
+                    $tabs += [PSCustomObject]@{
+                        Key       = $sib.Key
+                        ViewID    = $sib.ViewID
+                        ViewTitle = $sib.ViewTitle
+                        IsCurrent = ($sib.Key -eq $target.Key)
+                    }
+                }
+            }
+
+            $nocBool = ([string]$target.NOCView -match '^(1|true|y|yes)$')
+            $payload = [PSCustomObject]@{
+                Action        = 'GetViewLayout'
+                Source        = 'archive'
+                ArchiveName   = [System.IO.Path]::GetFileName($zipPath)
+                ViewKey       = $target.Key
+                ViewID        = $target.ViewID
+                ViewTitle     = $target.ViewTitle
+                ViewGroupName = if ($target.ViewGroupName) { $target.ViewGroupName } else { "NoViewGroup" }
+                ViewType      = $target.ViewType
+                Columns       = $maxCol
+                ColumnWidths  = @($widths)
+                NOCView       = $nocBool
+                NOCInterval   = $target.NOCViewRotationInterval
+                HasCondition  = (-not [string]::IsNullOrWhiteSpace($target.Condition))
+                GroupTabs     = @($tabs)
+                Resources     = @($resList | Sort-Object ViewColumn, Position, ResourceTitle)
+            }
+        } else {
+            if ($ViewId -le 0) {
+                throw "Provide a valid ViewId (for live views) or ArchiveName + ViewKey (for archives)."
+            }
+            $swis = Get-SwisConn
+
+            $vRow = Get-SwisData -SwisConnection $swis -Query @"
+SELECT TOP 1
+    ViewID, ViewTitle, ViewGroupName, ViewGroup, ViewType, ViewGroupPosition,
+    Columns, Column1Width, Column2Width, Column3Width, Column4Width, Column5Width, Column6Width,
+    NOCView, NOCViewRotationInterval
+FROM Orion.Views
+WHERE ViewID = @vid
+"@ -Parameters @{ vid = $ViewId }
+
+            if (-not $vRow) {
+                throw "ViewID $ViewId was not found in Orion.Views."
+            }
+
+            $rawRes = @(Get-SwisData -SwisConnection $swis -Query @"
+SELECT ResourceID, ViewColumn, Position, ResourceName, ResourceFile, ResourceTitle, ResourceSubTitle
+FROM Orion.Resources
+WHERE ViewID = @vid
+ORDER BY ViewColumn, Position, ResourceID
+"@ -Parameters @{ vid = $ViewId })
+
+            $resList = [System.Collections.Generic.List[object]]::new()
+            $maxCol  = if ($null -ne $vRow.Columns -and [int]$vRow.Columns -gt 0) { [int]$vRow.Columns } else { 1 }
+
+            foreach ($r in $rawRes) {
+                $vc = if ($null -ne $r.ViewColumn -and [int]$r.ViewColumn -gt 0) { [int]$r.ViewColumn } else { 1 }
+                if ($vc -gt $maxCol) { $maxCol = $vc }
+                $rFile  = if ($r.ResourceFile) { [string]$r.ResourceFile } else { "" }
+                $rName  = if ($r.ResourceName) { [string]$r.ResourceName } else { "" }
+                $rTitle = if ($r.ResourceTitle) { [string]$r.ResourceTitle } else { $rName }
+                $rSub   = if ($r.ResourceSubTitle) { [string]$r.ResourceSubTitle } else { "" }
+
+                $resList.Add([PSCustomObject]@{
+                    ResourceID       = [int]$r.ResourceID
+                    ViewColumn       = $vc
+                    Position         = if ($null -ne $r.Position) { [int]$r.Position } else { 0 }
+                    ResourceName     = $rName
+                    ResourceFile     = $rFile
+                    ResourceTitle    = $rTitle
+                    ResourceSubTitle = $rSub
+                    Kind             = (Get-WidgetWireframeKind -File $rFile -Name $rName -Title $rTitle)
+                })
+            }
+
+            $maxCol = [Math]::Max(1, [Math]::Min($maxCol, 6))
+            $widths = @()
+            for ($c = 1; $c -le $maxCol; $c++) {
+                $wVal = if ($null -ne $vRow."Column${c}Width") { [int]$vRow."Column${c}Width" } else { 0 }
+                $widths += $wVal
+            }
+
+            $tabs = @()
+            if ($null -ne $vRow.ViewGroup -and [string]$vRow.ViewGroup -ne "") {
+                $sibs = @(Get-SwisData -SwisConnection $swis -Query @"
+SELECT ViewID, ViewTitle, ViewGroupPosition
+FROM Orion.Views
+WHERE ViewGroup = @vg
+ORDER BY ViewGroupPosition, ViewTitle
+"@ -Parameters @{ vg = $vRow.ViewGroup })
+                foreach ($s in $sibs) {
+                    $tabs += [PSCustomObject]@{
+                        Key       = ""
+                        ViewID    = [int]$s.ViewID
+                        ViewTitle = if ($s.ViewTitle) { ([string]$s.ViewTitle).Trim() } else { "View $($s.ViewID)" }
+                        IsCurrent = ([int]$s.ViewID -eq [int]$vRow.ViewID)
+                    }
+                }
+            }
+
+            $hasCond = $false
+            try {
+                $condRes = Invoke-SwisVerb -SwisConnection $swis -EntityName 'Orion.Reporting' -Verb 'ExecuteSQL' -Arguments @("SELECT TOP 1 condition FROM [dbo].[ViewConditions] WHERE viewid = $ViewId")
+                $condTxt = Get-NodeText ($condRes.ChildNodes.DocumentElement.ExecuteSQLResults | Select-Object -First 1) "condition"
+                $hasCond = (-not [string]::IsNullOrWhiteSpace($condTxt))
+            } catch { $hasCond = $false }
+
+            $payload = [PSCustomObject]@{
+                Action        = 'GetViewLayout'
+                Source        = 'live'
+                ArchiveName   = ""
+                ViewKey       = ""
+                ViewID        = [int]$vRow.ViewID
+                ViewTitle     = if ($vRow.ViewTitle) { ([string]$vRow.ViewTitle).Trim() } else { "View $ViewId" }
+                ViewGroupName = if ($vRow.ViewGroupName) { ([string]$vRow.ViewGroupName).Trim() } else { "NoViewGroup" }
+                ViewType      = if ($vRow.ViewType) { ([string]$vRow.ViewType).Trim() } else { "" }
+                Columns       = $maxCol
+                ColumnWidths  = @($widths)
+                NOCView       = [bool]$vRow.NOCView
+                NOCInterval   = $vRow.NOCViewRotationInterval
+                HasCondition  = $hasCond
+                GroupTabs     = @($tabs)
+                Resources     = @($resList)
+            }
         }
     }
 }

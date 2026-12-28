@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (v0.5 - Permissions & Views).
+# Zero-dependency PowerShell HTTP server for SW-Hub (v0.6 - Volumes & Audit).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -311,10 +311,10 @@ function Get-SwHubModules {
     $defaultReqs = @{
         "search-interfaces"     = "ReadOnly"
         "discover-upinterfaces" = "AllowNodeManagement"
+        "search-volumes"        = "AllowNodeManagement"
         "manage-orionviews"     = "AllowAdmin"
         "remove-interfaces"     = "AllowNodeManagement"
         "manage-nodes"          = "AllowNodeManagement"
-        "audit-volumes"         = "AllowNodeManagement"
         "manage-alerts"         = "AllowAlertManagement"
         "export-hubreports"     = "AllowReportManagement"
     }
@@ -859,6 +859,230 @@ function Invoke-ViewsUploadZip {
 }
 #endregion 03D. ORION VIEWS IMPORT / EXPORT MANAGER
 
+#region 03E. VOLUME EXPLORER, HISTORY METRICS & DRY-RUN CLEANUP
+function Invoke-SearchVolumesQuery {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Volumes\Search-Volumes.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $invokeArgs = @{
+        Action         = "Search"
+        SwisConnection = $conn.Swis
+        PassThru       = $true
+        MaxRows        = if ($Body -and $Body.maxRows) { [int]$Body.maxRows } else { 250 }
+    }
+
+    if ($Body) {
+        if ($Body.nodeCaptionLike)   { $invokeArgs.NodeCaptionLike   = [string]$Body.nodeCaptionLike }
+        if ($Body.volumeCaptionLike) { $invokeArgs.VolumeCaptionLike = [string]$Body.volumeCaptionLike }
+        if ($Body.vendor)            { $invokeArgs.Vendor            = [string]$Body.vendor }
+        if ($Body.volumeTypeFilter)  { $invokeArgs.VolumeTypeFilter  = [string]$Body.volumeTypeFilter }
+        if ($Body.statusFilter)      { $invokeArgs.StatusFilter      = [string]$Body.statusFilter }
+        if ($Body.auditPreset)       { $invokeArgs.AuditPreset       = [string]$Body.auditPreset }
+        if ($null -ne $Body.minPercentUsed -and [string]$Body.minPercentUsed -ne '') {
+            $invokeArgs.MinPercentUsed = [double]$Body.minPercentUsed
+        }
+        if ($Body.staleMinutes -and [int]$Body.staleMinutes -gt 0) {
+            $invokeArgs.StaleMinutes = [int]$Body.staleMinutes
+        }
+        if ($Body.cpFilters)         { $invokeArgs.CpFilters         = @($Body.cpFilters) }
+        if ($Body.includeCpFields)   { $invokeArgs.IncludeCpFields   = @($Body.includeCpFields) }
+    }
+
+    $sw  = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok               = $true
+        server           = $conn.TargetServer
+        count            = [int]$res.Count
+        maxRows          = [int]$res.MaxRows
+        staleMinutes     = [int]$res.StaleMinutes
+        includedCpFields = @($res.IncludedCpFields)
+        issueSummary     = $res.IssueSummary
+        elapsedMs        = [int]$sw.ElapsedMilliseconds
+        results          = @($res.Results)
+    }
+}
+
+function Invoke-GetVolumeMetrics {
+    param($Body)
+
+    $rawIds = if ($Body -and $Body.volumeIds) { @($Body.volumeIds) } else { @() }
+    $ids    = @($rawIds | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 } | Select-Object -Unique | Select-Object -First 25)
+    if ($ids.Count -eq 0) {
+        return @{ ok = $false; error = "Provide at least one valid VolumeID to graph." }
+    }
+
+    $minutes = if ($Body -and $Body.minutes) { [int]$Body.minutes } else { 4320 }
+    $minutes = [Math]::Max(15, [Math]::Min($minutes, 525600))
+
+    $metric = if ($Body -and $Body.metric) { ([string]$Body.metric).Trim() } else { "volUtil" }
+    if ($metric -notin @("volUtil", "volSpace")) {
+        $metric = "volUtil"
+    }
+
+    $idCsv = ($ids -join ",")
+    $conn  = Get-SwHubActiveSwis
+    $sw    = [System.Diagnostics.Stopwatch]::StartNew()
+
+    $metaSwql = @"
+SELECT
+    V.VolumeID,
+    V.NodeID,
+    N.Caption AS [Node],
+    V.Caption,
+    V.VolumeType,
+    V.VolumeSize,
+    V.StatCollection
+FROM Orion.Volumes AS V
+INNER JOIN Orion.Nodes AS N ON V.NodeID = N.NodeID
+WHERE V.VolumeID IN ($idCsv)
+"@
+    $metaRows = @(Get-SwisData -SwisConnection $conn.Swis -Query $metaSwql)
+    $metaMap  = @{}
+    foreach ($m in $metaRows) {
+        $idKey   = [string]([int]$m.VolumeID)
+        $pollMin = if ($null -ne $m.StatCollection -and [int]$m.StatCollection -gt 0) { [int]$m.StatCollection } else { 15 }
+        $metaMap[$idKey] = [ordered]@{
+            volumeId       = [int]$m.VolumeID
+            nodeId         = [int]$m.NodeID
+            node           = [string]$m.Node
+            caption        = [string]$m.Caption
+            volumeType     = if ($m.VolumeType) { [string]$m.VolumeType } else { "" }
+            volumeSize     = if ($null -ne $m.VolumeSize -and $m.VolumeSize -isnot [System.DBNull]) { [double]$m.VolumeSize } else { 0 }
+            statCollection = $pollMin
+            points         = [System.Collections.Generic.List[object]]::new()
+        }
+    }
+
+    $dataSwql = switch ($metric) {
+        "volSpace" {
+            @"
+SELECT H.VolumeID, H.DateTime, H.DiskUsed, H.DiskSize
+FROM Orion.VolumeUsageHistory AS H
+WHERE H.VolumeID IN ($idCsv)
+  AND H.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY H.DateTime ASC
+"@
+        }
+        default {
+            @"
+SELECT H.VolumeID, H.DateTime, H.PercentDiskUsed
+FROM Orion.VolumeUsageHistory AS H
+WHERE H.VolumeID IN ($idCsv)
+  AND H.DateTime >= ADDMINUTE(-$minutes, GETUTCDATE())
+ORDER BY H.DateTime ASC
+"@
+        }
+    }
+
+    $dataRows = @(Get-SwisData -SwisConnection $conn.Swis -Query $dataSwql)
+    $utcEpoch = [datetime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+
+    $numOrNull = {
+        param($v)
+        if ($null -eq $v -or $v -is [System.DBNull]) { return $null }
+        return [double]$v
+    }
+
+    foreach ($r in $dataRows) {
+        $idKey = [string]([int]$r.VolumeID)
+        if (-not $metaMap.ContainsKey($idKey) -or $null -eq $r.DateTime) { continue }
+
+        $dtUtc = [datetime]::SpecifyKind([datetime]$r.DateTime, [DateTimeKind]::Utc)
+        $tsMs  = [long][Math]::Floor(($dtUtc - $utcEpoch).TotalMilliseconds)
+
+        $tuple = if ($metric -eq "volSpace") {
+            @($tsMs, (& $numOrNull $r.DiskUsed), (& $numOrNull $r.DiskSize))
+        } else {
+            @($tsMs, (& $numOrNull $r.PercentDiskUsed))
+        }
+        $metaMap[$idKey].points.Add($tuple)
+    }
+
+    $seriesList = [System.Collections.Generic.List[object]]::new()
+    foreach ($id in $ids) {
+        $idKey = [string]$id
+        if ($metaMap.ContainsKey($idKey)) {
+            $entry = $metaMap[$idKey]
+            $seriesList.Add([PSCustomObject]@{
+                volumeId       = $entry.volumeId
+                nodeId         = $entry.nodeId
+                node           = $entry.node
+                caption        = $entry.caption
+                volumeType     = $entry.volumeType
+                volumeSize     = $entry.volumeSize
+                statCollection = $entry.statCollection
+                pointCount     = $entry.points.Count
+                points         = @($entry.points)
+            })
+        }
+    }
+
+    $sw.Stop()
+    return @{
+        ok        = $true
+        server    = $conn.TargetServer
+        metric    = $metric
+        minutes   = $minutes
+        elapsedMs = [int]$sw.ElapsedMilliseconds
+        volumes   = @($seriesList)
+    }
+}
+
+function Invoke-RemoveVolumesAction {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Volumes\Search-Volumes.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $rawIds = if ($Body -and $Body.volumeIds) { @($Body.volumeIds) } else { @() }
+    $ids    = @($rawIds | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+    if ($ids.Count -eq 0) {
+        return @{ ok = $false; error = "Select at least one volume first." }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $invokeArgs = @{
+        Action         = "PreviewDelete"
+        VolumeIds      = $ids
+        SwisConnection = $conn.Swis
+        PassThru       = $true
+    }
+    if ($Body -and $Body.staleMinutes -and [int]$Body.staleMinutes -gt 0) {
+        $invokeArgs.StaleMinutes = [int]$Body.staleMinutes
+    }
+    if ($Body -and $Body.commit -eq $true) {
+        $invokeArgs.Commit = $true
+    }
+
+    $sw  = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok           = $true
+        server       = $conn.TargetServer
+        action       = $res.Action
+        mode         = $res.Mode
+        requested    = [int]$res.Requested
+        matched      = [int]$res.Matched
+        removedCount = [int]$res.RemovedCount
+        failedCount  = [int]$res.FailedCount
+        elapsedMs    = [int]$sw.ElapsedMilliseconds
+        results      = @($res.Results)
+    }
+}
+#endregion 03E. VOLUME EXPLORER, HISTORY METRICS & DRY-RUN CLEANUP
+
 #region 04. API ROUTE DISPATCHER
 function Invoke-RequestRouter {
     param([Parameter(Mandatory)] $Context)
@@ -958,6 +1182,24 @@ function Invoke-RequestRouter {
             return
         }
 
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-volumes/query") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-SearchVolumesQuery -Body $body)
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-volumes/metrics") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-GetVolumeMetrics -Body $body)
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-volumes/remove") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-RemoveVolumesAction -Body $body)
+            return
+        }
+
         if ($method -eq "GET" -and $path -eq "/api/modules/views/list") {
             Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ListViews")
             return
@@ -1050,7 +1292,7 @@ try {
     $listener.Start()
     Write-Host ""
     Write-Host "=================================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.5 - Perms)" -ForegroundColor Yellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.6)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray

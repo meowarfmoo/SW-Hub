@@ -95,10 +95,11 @@ const SwHubCloak = {
   nodeMap: new Map(),
   ipMap: new Map(),
   descMap: new Map(),
+  volMap: new Map(),
   cpMap: new Map(),
   viewMap: new Map(),
   groupMap: new Map(),
-  inputIds: ['disc-caption', 'ifs-node', 'ifs-caption', 'ifs-cp-val'],
+  inputIds: ['disc-caption', 'ifs-node', 'ifs-caption', 'ifs-cp-val', 'vol-node', 'vol-caption', 'vol-cp-val'],
 
   NODE_PREFIXES: ['CORE-RTR', 'DIST-SW', 'EDGE-PE', 'AGG-RTR', 'WAN-GW', 'ACC-SW'],
   DESC_LABELS: ['Uplink-Backbone', 'Transit-Peer', 'Site-Trunk', 'Core-Link', 'Customer-EVC', 'Metro-Ring', 'Edge-Handoff'],
@@ -139,7 +140,7 @@ const SwHubCloak = {
       btn.id = 'btn-cloak-toggle';
       btn.type = 'button';
       btn.className = 'sw-btn sw-btn-cloak';
-      btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, accounts, descriptions, views, and CPs (Alt+Shift+C)';
+      btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, accounts, descriptions, volumes, views, and CPs (Alt+Shift+C)';
       btn.innerHTML = '<span class="cloak-dot"></span><span id="cloak-btn-label">Cloak: OFF</span>';
       btn.addEventListener('click', () => this.toggle());
       rightBox.insertBefore(btn, rightBox.firstChild);
@@ -219,6 +220,50 @@ const SwHubCloak = {
       this.descMap.set(raw, `Interface-Demo-${num}`);
     }
     return this.descMap.get(raw);
+  },
+
+  maskVolumeCaption(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+
+    if (/^(Physical Memory|Virtual Memory|Cached Memory|Memory buffers|Shared Memory|Swap space)$/i.test(raw)) {
+      return raw;
+    }
+
+    const winDrive = raw.match(/^([A-Za-z]:\\)(.*)$/);
+    if (winDrive) {
+      const drive = winDrive[1];
+      const rest  = winDrive[2].trim();
+      if (!rest) return drive;
+      if (!this.volMap.has(raw)) {
+        const num = String(this.volMap.size + 1).padStart(2, '0');
+        this.volMap.set(raw, `${drive} Label:VOL-DEMO-${num}`);
+      }
+      return this.volMap.get(raw);
+    }
+
+    if (raw.startsWith('\\\\')) {
+      if (!this.volMap.has(raw)) {
+        const num = String(this.volMap.size + 1).padStart(2, '0');
+        this.volMap.set(raw, `\\\\demo-nas\\vol-share-${num}`);
+      }
+      return this.volMap.get(raw);
+    }
+
+    if (raw.startsWith('/')) {
+      if (['/', '/boot', '/var', '/tmp', '/home', '/opt', '/usr'].includes(raw)) return raw;
+      if (!this.volMap.has(raw)) {
+        const num = String(this.volMap.size + 1).padStart(2, '0');
+        this.volMap.set(raw, `/mnt/vol-demo-${num}`);
+      }
+      return this.volMap.get(raw);
+    }
+
+    if (!this.volMap.has(raw)) {
+      const num = String(this.volMap.size + 1).padStart(2, '0');
+      this.volMap.set(raw, `Volume-Demo-${num}`);
+    }
+    return this.volMap.get(raw);
   },
 
   maskCpValue(val) {
@@ -337,6 +382,9 @@ const SwHubCloak = {
       if (typeof IfSearchUI !== 'undefined') {
         IfSearchUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
       }
+      if (typeof VolumeUI !== 'undefined') {
+        VolumeUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
+      }
     }
 
     this.syncFilterInputs();
@@ -357,6 +405,14 @@ const SwHubCloak = {
         IfSearchUI.openGraphGrid();
       }
     }
+    if (typeof VolumeUI !== 'undefined' && document.getElementById('stage-search-volumes')) {
+      VolumeUI.renderCpChips();
+      VolumeUI.renderTable();
+      VolumeUI.renderCleanupPanel();
+      if (VolumeUI.gridOpen && VolumeUI.selectedVolIds.size > 0) {
+        VolumeUI.openGraphGrid();
+      }
+    }
     if (typeof ViewsUI !== 'undefined' && document.getElementById('stage-manage-orionviews')) {
       ViewsUI.renderViewsTable();
       ViewsUI.renderPreviewTable();
@@ -365,7 +421,7 @@ const SwHubCloak = {
 
     SwHubUI.log(
       this.enabled
-        ? 'Cloak Mode ENABLED: hostnames, IPs, accounts, descriptions, views, and CPs are masked; live writes locked.'
+        ? 'Cloak Mode ENABLED: hostnames, IPs, accounts, descriptions, volumes, views, and CPs are masked; live writes locked.'
         : 'Cloak Mode DISABLED: real environment values restored.',
       this.enabled ? 'warn' : 'info'
     );
@@ -545,7 +601,7 @@ const SwHubUI = {
         <div class="credits-modal-body" id="perms-modal-body"></div>
         <div class="credits-modal-footer">
           <span class="credits-footer-note">Advisory indicators from <code>Orion.Accounts</code> (Orion enforces final security server-side)</span>
-          <button type="button" class="btn-secondary" onclick="SwHubUI.closePermsModal()">Close</button>
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="SwHubUI.closePermsModal()">Close</button>
         </div>
       </div>
     `;
@@ -697,7 +753,7 @@ const SwHubUI = {
           <div class="credits-modal-body" id="credits-modal-body"></div>
           <div class="credits-modal-footer">
             <span class="credits-footer-note">Powered by <code>#HUB_META_*</code> header auto-discovery</span>
-            <button type="button" class="btn-secondary" onclick="SwHubUI.closeCreditsModal()">Close</button>
+            <button type="button" class="sw-btn sw-btn-secondary" onclick="SwHubUI.closeCreditsModal()">Close</button>
           </div>
         </div>
       `;
@@ -774,14 +830,17 @@ const SwHubUI = {
     this.ensureCreditsControls();
     this.renderActiveModulePermBanner();
     if (typeof ViewsUI !== 'undefined') ViewsUI.ensureStage();
+    if (typeof VolumeUI !== 'undefined') VolumeUI.ensureStage();
 
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
     const isSearchIf   = (mod.id === 'search-interfaces');
+    const isSearchVol  = (mod.id === 'search-volumes');
     const isViewsMgr   = (mod.id === 'manage-orionviews');
-    const isCustom     = (isDiscoverIf || isSearchIf || isViewsMgr);
+    const isCustom     = (isDiscoverIf || isSearchIf || isSearchVol || isViewsMgr);
 
     document.getElementById('stage-discover-interfaces')?.classList.toggle('hidden', !isDiscoverIf);
     document.getElementById('stage-search-interfaces')?.classList.toggle('hidden', !isSearchIf);
+    document.getElementById('stage-search-volumes')?.classList.toggle('hidden', !isSearchVol);
     document.getElementById('stage-manage-orionviews')?.classList.toggle('hidden', !isViewsMgr);
     document.getElementById('stage-generic')?.classList.toggle('hidden', isCustom);
 
@@ -789,6 +848,10 @@ const SwHubUI = {
       IfSearchUI.ensureGraphControls();
       IfSearchUI.renderTelemetryColumnPicker();
       IfSearchUI.ensureSchemaLoaded();
+    }
+
+    if (isSearchVol && typeof VolumeUI !== 'undefined') {
+      VolumeUI.ensureSchemaLoaded();
     }
 
     if (isViewsMgr && typeof ViewsUI !== 'undefined') {
@@ -893,6 +956,11 @@ const SwHubUI = {
             IfSearchUI.schemaLoaded = false;
             IfSearchUI.valuesCache.clear();
             IfSearchUI.metricCache.clear();
+          }
+          if (typeof VolumeUI !== 'undefined') {
+            VolumeUI.schemaLoaded = false;
+            VolumeUI.valuesCache.clear();
+            VolumeUI.metricCache.clear();
           }
           if (typeof ViewsUI !== 'undefined') {
             ViewsUI.viewsLoaded = false;

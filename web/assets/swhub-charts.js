@@ -53,6 +53,21 @@ window.SwHubCharts = (() => {
         { key: 'inUni',  idx: 3, name: 'In Unicast',     color: '#0369A1', area: false, dash: true,  agg: 'avg' },
         { key: 'outUni', idx: 4, name: 'Out Unicast',    color: '#C2410C', area: false, dash: true,  agg: 'avg' }
       ]
+    },
+    volUtil: {
+      label: 'Volume Utilization %',
+      unitType: 'pct',
+      series: [
+        { key: 'pctUsed', idx: 1, name: 'Disk Used %', color: '#0073AE', area: true, dash: false, agg: 'avg' }
+      ]
+    },
+    volSpace: {
+      label: 'Volume Capacity',
+      unitType: 'bytes',
+      series: [
+        { key: 'diskUsed', idx: 1, name: 'Space Used', color: '#F99D1C', area: true,  dash: false, agg: 'avg' },
+        { key: 'diskSize', idx: 2, name: 'Total Size', color: '#0073AE', area: false, dash: true,  agg: 'max' }
+      ]
     }
   };
 
@@ -62,6 +77,15 @@ window.SwHubCharts = (() => {
     const units = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'];
     let u = 0;
     while (Math.abs(n) >= 1000 && u < units.length - 1) { n /= 1000; u++; }
+    return `${n.toFixed(u === 0 ? 0 : (Math.abs(n) >= 100 ? 1 : 2))} ${units[u]}`;
+  }
+
+  function fmtBytes(val) {
+    if (val === null || val === undefined || isNaN(val)) return '-';
+    let n = Number(val);
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    let u = 0;
+    while (Math.abs(n) >= 1024 && u < units.length - 1) { n /= 1024; u++; }
     return `${n.toFixed(u === 0 ? 0 : (Math.abs(n) >= 100 ? 1 : 2))} ${units[u]}`;
   }
 
@@ -79,8 +103,9 @@ window.SwHubCharts = (() => {
   }
 
   function formatValue(val, unitType) {
-    if (unitType === 'bits') return fmtBits(val);
-    if (unitType === 'pct')  return fmtPct(val);
+    if (unitType === 'bits')  return fmtBits(val);
+    if (unitType === 'bytes') return fmtBytes(val);
+    if (unitType === 'pct')   return fmtPct(val);
     return fmtCount(val);
   }
 
@@ -237,14 +262,14 @@ window.SwHubCharts = (() => {
   // #endregion 02. POLLING-AWARE NORMALIZATION & BUCKETING
 
   // #region 03. SVG RENDERER & INTERACTIVE TOOLTIP
-  function renderChart(container, ifaceData, opts = {}) {
+  function renderChart(container, entityData, opts = {}) {
     const metricKey = opts.metric || 'bandwidth';
     const minutes   = Number(opts.minutes) || 4320;
     const fitMode   = opts.fitMode || 'auto';
     const height    = Number(opts.height) || 235;
     const metricDef = METRIC_DEFS[metricKey] || METRIC_DEFS.bandwidth;
 
-    const norm = normalizeSeriesPoints(ifaceData.points, metricDef, ifaceData.statCollection, fitMode);
+    const norm = normalizeSeriesPoints(entityData.points, metricDef, entityData.statCollection, fitMode);
     const rows = norm.rows;
     const hiddenKeys = new Set();
 
@@ -253,7 +278,7 @@ window.SwHubCharts = (() => {
     wrap.className = 'swhub-chart-wrap';
 
     // Header bar: Polling cadence badge + summary stats
-    const pollBadge = `Poll: ${ifaceData.statCollection || 9}m &bull; Fit: ${norm.modeLabel}`;
+    const pollBadge = `Poll: ${entityData.statCollection || 9}m &bull; Fit: ${norm.modeLabel}`;
     const header = document.createElement('div');
     header.className = 'swhub-chart-meta';
     header.innerHTML = `
@@ -462,5 +487,5 @@ window.SwHubCharts = (() => {
   }
   // #endregion 03. SVG RENDERER & INTERACTIVE TOOLTIP
 
-  return { METRIC_DEFS, renderChart, buildCombinedBandwidth, formatValue };
+  return { METRIC_DEFS, renderChart, buildCombinedBandwidth, formatValue, fmtBytes };
 })();

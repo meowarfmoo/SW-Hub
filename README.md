@@ -23,6 +23,16 @@ Built from the pre-MVP side of a "Breaker of Things" brain, SW-Hub bridges the g
   <img src="docs/images/interface-graphs.png" alt="Polling-Aware Interface Bandwidth Graphs and Combined Total" width="100%" />
 </details>
 
+<details open>
+  <summary><strong>Click to expand: Orion Views Import / Export &amp; Wireframe Blueprint Previews</strong></summary>
+  <br />
+  <p><strong>Live Views &amp; Wireframe Preview:</strong> Browse classic Orion views, inspect an estimated proportional column/widget layout before exporting, and package selected or all views into a single <code>.zip</code> archive.</p>
+  <img src="docs/images/views-export-preview.png" alt="Orion Views Browser with Wireframe Layout Preview" width="100%" />
+  <br /><br />
+  <p><strong>Dry-Run Archive Import:</strong> Upload or pick a local <code>.zip</code> backup, compare against live Orion (<code>NEW</code> vs. <code>EXISTS</code>), preview backed-up layouts offline, and selectively restore with conflict policies.</p>
+  <img src="docs/images/views-import-dryrun.png" alt="Orion Views Dry-Run Archive Import Preview" width="100%" />
+</details>
+
 <details>
   <summary><strong>Click to expand: Interface Discovery (Dry-Run &amp; Selective Commit)</strong></summary>
   <br />
@@ -47,8 +57,20 @@ Built from the pre-MVP side of a "Breaker of Things" brain, SW-Hub bridges the g
 * **Zero IIS Modifications:** Runs entirely out of PowerShell's built-in `.NET HttpListener`. Your next SolarWinds upgrade will not wipe it out like Alderaan.
 * **Dry-Run First:** Any module that writes back to Orion defaults to a safe preview mode first. Inspect, filter, and check the boxes before committing.
 * **Plug-and-Play Modularity & Attribution:** Drop any `.ps1` script into `modules/<Category>/` with `#HUB_META_*` headers (including optional author, THWACK, GitHub, and credits tags) and SW-Hub automatically registers it in the sidebar, Overview grid, and **Info / Credits** modal.
-* **Zero External Dependencies:** Vanilla HTML/CSS/JS and native SVG graphing—runs cleanly in locked-down or air-gapped NOC networks with no external CDNs.
+* **Stage-Safe Cloak / Demo Mode (`Alt+Shift+C`):** One-click sanitization masks server names, node captions, IPv4 addresses (RFC 5737), interface descriptions, view titles, Custom Properties, and console/log output without re-querying Orion, while locking live write actions for stress-free screenshots and demos.
+* **Zero External Dependencies:** Vanilla HTML/CSS/JS and native SVG graphing. Runs cleanly in locked-down or air-gapped NOC networks with no external CDNs.
 * **Local or Remote:** Supports Windows `Trusted` auth on the Orion server, DPAPI-encrypted local credential vaults (`C:\ProgramData\SwHub\`), or RAM-only session credentials from the Web UI.
+
+---
+
+## Section Documentation (Quick Cheat Sheets)
+
+* **[`core/README.md`](core/README.md)** - Shared `SwHub.Core.psm1` engine, auth modes, SWQL Boolean/range filter parser, and live CP readers.
+* **[`config/README.md`](config/README.md)** - `settings.json` keys, DPAPI vault details, and per-machine setup.
+* **[`web/README.md`](web/README.md)** - Launching/stopping the Web Console, 3-zone top bar, Cloak Mode, file map, and active JSON API routes.
+* **[`modules/README.md`](modules/README.md)** - Plugin auto-registration contract (`#HUB_META_*` + attribution) and coding standards.
+* **[`modules/Interfaces/README.md`](modules/Interfaces/README.md)** - Interface Discovery and Interface Explorer & Graphs reference.
+* **[`modules/Views/README.md`](modules/Views/README.md)** - Orion Classic Views Import/Export Manager and Wireframe Layout Blueprint reference.
 
 ---
 
@@ -86,12 +108,14 @@ C:\Dev\SW-Hub\
 |   `-- SwHub.Core.psm1      # Shared SWIS auth, Boolean/range SWQL parser, live CP discovery, logging
 |-- docs\
 |   `-- images\              # Screenshots for README documentation
-|-- logs\                    # Persistent daily activity & module logs
+|-- exports\                 # Local ZIP view backups & report exports (git-ignored)
+|-- logs\                    # Persistent daily activity & module logs (git-ignored)
 |-- modules\
 |   |-- Alerts\              # Manage-Alerts.ps1 (v0.1.0-preview)
 |   |-- Interfaces\          # Discover-UpInterfaces.ps1, Search-Interfaces.ps1, Remove-Interfaces.ps1 (preview)
 |   |-- Nodes\               # Manage-Nodes.ps1 (v0.1.0-preview)
 |   |-- Reports\             # Export-HubReports.ps1 (v0.1.0-preview)
+|   |-- Views\               # Manage-OrionViews.ps1 (v1.1.0 - Export, Dry-Run Import & Wireframe Preview)
 |   `-- Volumes\             # Audit-Volumes.ps1 (v0.1.0-preview)
 `-- web\
     |-- Start-SwHubWeb.ps1   # Local HttpListener server & REST API
@@ -104,23 +128,21 @@ C:\Dev\SW-Hub\
 ## What Works Today vs. The Roadmap
 
 ### Completed (M1 - M3A+)
-* [x] **Core Hub, Plugin Scanner & Attribution:** Auto-discovers modules via `#HUB_META_*` headers (with optional author/THWACK/GitHub/credits fields rendered in an **Info / Credits** modal), live SWIS health checks, and built-in log viewer.
-* [x] **Up/Up Interface Discovery (`Discover-UpInterfaces.ps1` v1.2.1):** Dry-Run SNMP discovery for Up nodes, filters out virtual noise (MPLS/802.1Q/unrouted VLANs) and blank descriptions, `Shift+Click` selective commit.
-* [x] **Interface Explorer & Graphs (`Search-Interfaces.ps1` v1.2.0):**
-  * Live Rx/Tx telemetry, Util %, Errors, Discards, Speed, and Polling Interval columns with toggleable pickers.
-  * Collapsible live Interface Custom Property filter builder + Boolean/range SWQL filters (`AND`/`OR`/`NOT`, `[0-9]` ranges, `^`/`$` anchors).
-  * Polling-cycle-aware (`StatCollection`) zero-dependency SVG graphing (Bandwidth, Utilization %, Errors, Discards, Packets) with inline row expand, multi-interface Graph Grid, Combined Total bandwidth rollup, and Hide Idle / Hide Flatlined toggles.
-  * Cross-module **Send to Discovery** handoff to jump straight from selected interfaces to Interface Discovery with unique nodes pre-populated.
+* [x] **Core Hub, 3-Zone Top Bar, Plugin Scanner & Attribution:** Auto-discovers modules via `#HUB_META_*` headers (with built-in **Info / Credits** modal), centered server pill so buttons never shift, live SWIS health checks, and color-coded log viewer.
+* [x] **Cloak / Demo Mode (`Alt+Shift+C`):** Instant deterministic sanitization across KPIs, tables, graphs, view wireframes, console drawer, and logs, with live write-action locking for demos and screenshots.
+* [x] **Up/Up Interface Discovery (`Discover-UpInterfaces.ps1` v1.2.1):** Dry-Run SNMP discovery for Up nodes, filters out virtual noise and blank descriptions, `Shift+Click` selective commit.
+* [x] **Interface Explorer & Graphs (`Search-Interfaces.ps1` v1.2.0):** Live Rx/Tx/Util/Error/Discard telemetry columns, collapsible live Interface CP filters, polling-cycle-aware (`StatCollection`) vanilla SVG graphing (inline + Graph Grid + Combined Total), Hide Idle / Flatlined toggles, and one-click **Send to Discovery** node handoff.
+* [x] **Orion Views Import / Export (`Manage-OrionViews.ps1` v1.1.0):** Port of Marc Netterfield's (`mesverrum`) ViewExporter/ViewImporter with live browsing, bulk `.zip` export, ZIP upload/download, Dry-Run archive comparison, conflict policies, and interactive **View Wireframe Blueprint** previews (live & offline).
 * [x] **Roadmap Preview Modules:** 5 `v0.1.0-preview` placeholders wired into the sidebar with a clean "Coming Soon" stage.
-* [x] **Cloak / Demo Mode (`Alt+Shift+C`):** One-click top-bar sanitization that deterministically masks server names, node captions, IPv4 addresses (RFC 5737), interface descriptions, Custom Properties, and console/log output for clean screenshots and live demos while locking live Commits.
 
-### Queued Next
-* [ ] **Explorer QoL (Phase 2):** Saved search presets (localStorage + JSON export/import), quick-click pill filtering, client-side CSV / single PNG / stitched Grid PNG exports, and optional row-click selection.
-* [ ] **Sidebar & Workflow Polish:** Pinned **Nodes → Interfaces → Volumes** ordering, collapsible Roadmap drawer, favorites/grouping controls, and `#HUB_META_HANDOFFS` workflow indicators.
-* [ ] **Discovery QoL & Scale Upgrades:** Autofill fix + Vendor → MachineType cascading, pre-scan node count preview, user-defined batching, live progress log, and `-IncludeNoDescription` Alt Run toggle.
-* [ ] **Multi-Server & Telemetry:** One-click 2-server toggle (Dev/Prod) in the top nav bar + persistent JSONL telemetry KPIs.
-* [ ] **M3B & Track B:** Unified Node Explorer & Volume Explorer, Node CP targeting/editing, regex auto-assignment (`config/cp-rules.json`), metric-driven interface cleanup (`Remove-Interfaces.ps1`), Views Import/Export module, and SMTP report delivery.
+### Queued Next (Priority Order)
+* [ ] **Orion User Permissions Indicators:** Read active account rights from `Orion.Accounts` (with safe fallback for AD group logins) and display per-module access badges before a user attempts a restricted action.
+* [ ] **Left Sidebar Cleanup:** Pin core entity groups (**Nodes / Interfaces / Volumes**) together and move `v0.1.0-preview` placeholders into a collapsed-by-default **Coming Soon** section so active tools stay front and center.
+* [ ] **Volume Explorer & Audit (Unified Explorer Blueprint):** Clone the Interface Explorer architecture for `Orion.Volumes` (filling the classic Manage Nodes gap) with live capacity/status telemetry, Volume CPs, and bulk threshold/cleanup previews.
+* [ ] **Explorer QoL (Phase 2):** Saved search presets (`localStorage` + JSON export/import), quick-click pill filtering, client-side CSV / PNG / stitched Grid PNG graph exports, and clickable row selection.
+* [ ] **Discovery Scale & Multi-Server Polish:** One-click Dev/Prod 2-server toggle in the centered top bar, Vendor -> MachineType cascading, pre-scan node count preview, user-defined batching, live progress log, and `-IncludeNoDescription` Alt Run toggle.
+* [ ] **Node Explorer, M3B CP Writes & Cleanup:** Node Explorer & bulk operations, Node CP targeting/editing, regex CP auto-assignment (`config/cp-rules.json`), metric-driven interface cleanup (`Remove-Interfaces.ps1`), persistent telemetry KPIs, and SMTP exports.
 
 ---
 
-*Conceived by a SolarWinds MVP who tried to give up tinkering and failed spectacularly, and co-piloted into existence with **G3-M1N1** (an over-caffeinated AI astromech droid who handled the heavy typing while the human supplied the ideas, legacy scripts, and chaos).*
+*Conceived by a SolarWinds MVP who tried to give up tinkering and failed spectacularly, and co-piloted into existence with **G3-M1N1** (an over-caffeinated AI astromech droid who handled the heavy typing while the human supplied the ideas, legacy scripts, and chaos). Special thanks to **Marc Netterfield (`mesverrum`)** for letting us bring his classic View Exporter/Importer into the hub.*

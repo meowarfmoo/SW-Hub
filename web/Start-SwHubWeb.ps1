@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (Track A - M3A+ Graphing).
+# Zero-dependency PowerShell HTTP server for SW-Hub (M3A+ Graphing & Views).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -14,18 +14,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$WebRoot     = $PSScriptRoot
-$HubRoot     = (Resolve-Path (Join-Path $WebRoot "..")).Path
-$AssetsRoot  = Join-Path $WebRoot "assets"
-$ModulesRoot = Join-Path $HubRoot "modules"
-$LogsRoot    = Join-Path $HubRoot "logs"
-$ConfigPath  = Join-Path $HubRoot "config\settings.json"
-$CoreModule  = Join-Path $HubRoot "core\SwHub.Core.psm1"
+$WebRoot          = $PSScriptRoot
+$HubRoot          = (Resolve-Path (Join-Path $WebRoot "..")).Path
+$AssetsRoot       = Join-Path $WebRoot "assets"
+$ModulesRoot      = Join-Path $HubRoot "modules"
+$LogsRoot         = Join-Path $HubRoot "logs"
+$ViewArchivesRoot = Join-Path $HubRoot "exports\views"
+$ConfigPath       = Join-Path $HubRoot "config\settings.json"
+$CoreModule       = Join-Path $HubRoot "core\SwHub.Core.psm1"
 
 Import-Module $CoreModule -Force
 $script:HubConfig = Get-SwHubConfig -ConfigPath $ConfigPath
 
-# Session state lives strictly in RAM-nothing sensitive ever touches disk.
 $script:Session = [ordered]@{
     OrionServer    = $script:HubConfig.OrionServer
     ConnectionMode = if ($script:HubConfig.ConnectionMode) { $script:HubConfig.ConnectionMode } else { "Auto" }
@@ -45,6 +45,7 @@ $script:MimeTypes = @{
     ".ico"  = "image/x-icon"
     ".txt"  = "text/plain; charset=utf-8"
     ".log"  = "text/plain; charset=utf-8"
+    ".zip"  = "application/zip"
 }
 #endregion 01. PARAMETERS & BOOTSTRAP
 
@@ -68,7 +69,8 @@ function Send-JsonResponse {
 function Send-StaticFile {
     param(
         [Parameter(Mandatory)] $Response,
-        [Parameter(Mandatory)] [string]$FilePath
+        [Parameter(Mandatory)] [string]$FilePath,
+        [string]$DownloadFileName
     )
     if (-not (Test-Path $FilePath -PathType Leaf)) {
         Send-JsonResponse -Response $Response -StatusCode 404 -Payload @{ ok = $false; error = "404 Not Found. These are not the files you are looking for." }
@@ -82,6 +84,9 @@ function Send-StaticFile {
     $Response.ContentType     = $mime
     $Response.ContentLength64 = $bytes.Length
     $Response.Headers.Add("Cache-Control", "no-cache")
+    if ($DownloadFileName) {
+        $Response.Headers.Add("Content-Disposition", "attachment; filename=`"$DownloadFileName`"")
+    }
     $Response.OutputStream.Write($bytes, 0, $bytes.Length)
     $Response.OutputStream.Close()
 }
@@ -439,7 +444,6 @@ function Invoke-GetInterfaceMetrics {
     $conn  = Get-SwHubActiveSwis
     $sw    = [System.Diagnostics.Stopwatch]::StartNew()
 
-    # 1. Fetch live polling cadence (StatCollection) and metadata for each interface
     $metaSwql = @"
 SELECT
     I.InterfaceID,
@@ -472,7 +476,6 @@ WHERE I.InterfaceID IN ($idCsv)
         }
     }
 
-    # 2. Query metric time-series (UTC DateTime converted cleanly to epoch ms)
     $dataSwql = switch ($metric) {
         "bandwidth" {
             @"
@@ -538,21 +541,11 @@ ORDER BY E.DateTime ASC
         $tsMs  = [long][Math]::Floor(($dtUtc - $utcEpoch).TotalMilliseconds)
 
         $tuple = switch ($metric) {
-            "bandwidth" {
-                @($tsMs, (& $numOrNull $r.InAveragebps), (& $numOrNull $r.OutAveragebps), (& $numOrNull $r.InMaxbps), (& $numOrNull $r.OutMaxbps))
-            }
-            "utilization" {
-                @($tsMs, (& $numOrNull $r.InPercentUtil), (& $numOrNull $r.OutPercentUtil))
-            }
-            "packets" {
-                @($tsMs, (& $numOrNull $r.InTotalPkts), (& $numOrNull $r.OutTotalPkts), (& $numOrNull $r.InUcastPkts), (& $numOrNull $r.OutUcastPkts))
-            }
-            "errors" {
-                @($tsMs, (& $numOrNull $r.InErrors), (& $numOrNull $r.OutErrors), (& $numOrNull $r.CRCAlignErrors), (& $numOrNull $r.LateCollisions))
-            }
-            "discards" {
-                @($tsMs, (& $numOrNull $r.InDiscards), (& $numOrNull $r.OutDiscards))
-            }
+            "bandwidth"   { @($tsMs, (& $numOrNull $r.InAveragebps), (& $numOrNull $r.OutAveragebps), (& $numOrNull $r.InMaxbps), (& $numOrNull $r.OutMaxbps)) }
+            "utilization" { @($tsMs, (& $numOrNull $r.InPercentUtil), (& $numOrNull $r.OutPercentUtil)) }
+            "packets"     { @($tsMs, (& $numOrNull $r.InTotalPkts), (& $numOrNull $r.OutTotalPkts), (& $numOrNull $r.InUcastPkts), (& $numOrNull $r.OutUcastPkts)) }
+            "errors"      { @($tsMs, (& $numOrNull $r.InErrors), (& $numOrNull $r.OutErrors), (& $numOrNull $r.CRCAlignErrors), (& $numOrNull $r.LateCollisions)) }
+            "discards"    { @($tsMs, (& $numOrNull $r.InDiscards), (& $numOrNull $r.OutDiscards)) }
         }
         $metaMap[$idKey].points.Add($tuple)
     }
@@ -588,6 +581,87 @@ ORDER BY E.DateTime ASC
     }
 }
 #endregion 03C. INTERFACE METRICS & GRAPHING (POLLING-AWARE)
+
+#region 03D. ORION VIEWS IMPORT / EXPORT MANAGER
+function Invoke-ViewsAction {
+    param(
+        [Parameter(Mandatory)] [string]$Action,
+        $Body
+    )
+
+    $scriptPath = Join-Path $ModulesRoot "Views\Manage-OrionViews.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $invokeArgs = @{
+        Action   = $Action
+        PassThru = $true
+    }
+
+    $serverName = $script:Session.OrionServer
+    if ($Action -ne 'ListArchives') {
+        $conn = Get-SwHubActiveSwis
+        $invokeArgs.SwisConnection = $conn.Swis
+        $serverName = $conn.TargetServer
+    }
+
+    if ($Body) {
+        if ($Body.searchText)     { $invokeArgs.SearchText     = [string]$Body.searchText }
+        if ($Body.viewIds)        { $invokeArgs.ViewIds        = @($Body.viewIds | ForEach-Object { [int]$_ }) }
+        if ($Body.exportAll)      { $invokeArgs.ExportAll      = $true }
+        if ($Body.archiveName)    { $invokeArgs.ArchiveName    = [string]$Body.archiveName }
+        if ($Body.selectedKeys)   { $invokeArgs.SelectedKeys   = @($Body.selectedKeys | ForEach-Object { [string]$_ }) }
+        if ($Body.conflictPolicy) { $invokeArgs.ConflictPolicy = [string]$Body.conflictPolicy }
+        if ($Body.commit)         { $invokeArgs.Commit         = $true }
+    }
+
+    $sw  = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok        = $true
+        server    = $serverName
+        elapsedMs = [int]$sw.ElapsedMilliseconds
+        data      = $res
+    }
+}
+
+function Invoke-ViewsUploadZip {
+    param($Request)
+
+    if (-not (Test-Path $ViewArchivesRoot)) {
+        New-Item -ItemType Directory -Path $ViewArchivesRoot -Force | Out-Null
+    }
+
+    $rawName = $Request.QueryString["fileName"]
+    if ([string]::IsNullOrWhiteSpace($rawName)) {
+        $rawName = "UploadedViews_$(Get-Date -Format 'yyyyMMdd_HHmmss').zip"
+    }
+    $safeName = [System.IO.Path]::GetFileName($rawName.Trim())
+    if (-not $safeName.ToLowerInvariant().EndsWith(".zip")) {
+        return @{ ok = $false; error = "Only .zip view archives are supported." }
+    }
+
+    $destPath = Join-Path $ViewArchivesRoot $safeName
+    $fs = [System.IO.File]::Create($destPath)
+    try {
+        $Request.InputStream.CopyTo($fs)
+    } finally {
+        $fs.Dispose()
+    }
+
+    $fi = Get-Item $destPath
+    Write-SwHubLog -ModuleName "Manage-OrionViews" -Level INFO -Message "Uploaded view archive '$safeName' ($([math]::Round($fi.Length / 1KB, 1)) KB)."
+
+    return @{
+        ok       = $true
+        fileName = $safeName
+        sizeKB   = [math]::Round($fi.Length / 1KB, 2)
+    }
+}
+#endregion 03D. ORION VIEWS IMPORT / EXPORT MANAGER
 
 #region 04. API ROUTE DISPATCHER
 function Invoke-RequestRouter {
@@ -698,6 +772,51 @@ function Invoke-RequestRouter {
             return
         }
 
+        # API: Orion Views Import / Export Manager
+        if ($method -eq "GET" -and $path -eq "/api/modules/views/list") {
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ListViews")
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/views/export") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ExportViews" -Body $body)
+            return
+        }
+
+        if ($method -eq "GET" -and $path -eq "/api/modules/views/archives") {
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ListArchives")
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/views/preview") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "PreviewArchive" -Body $body)
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/views/import") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ImportViews" -Body $body)
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/views/upload") {
+            Send-JsonResponse -Response $res -Payload (Invoke-ViewsUploadZip -Request $req)
+            return
+        }
+
+        if ($method -eq "GET" -and $path -eq "/api/modules/views/download") {
+            $reqFile  = $req.QueryString["file"]
+            $safeName = if ($reqFile) { [System.IO.Path]::GetFileName($reqFile) } else { "" }
+            if (-not $safeName) {
+                Send-JsonResponse -Response $res -StatusCode 400 -Payload @{ ok = $false; error = "Missing file parameter." }
+                return
+            }
+            Send-StaticFile -Response $res -FilePath (Join-Path $ViewArchivesRoot $safeName) -DownloadFileName $safeName
+            return
+        }
+
         # API: Log List & Single Log Reader
         if ($method -eq "GET" -and $path -eq "/api/logs") {
             $requestedFile = $req.QueryString["file"]
@@ -742,7 +861,7 @@ try {
     $listener.Start()
     Write-Host ""
     Write-Host "=================================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.3 - M3A+)" -ForegroundColor Yellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.4 - Views)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray

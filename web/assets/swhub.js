@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Engage cloaking device." - Frontend controller for SW-Hub (M3A+ Cloak Mode).
+// "Engage cloaking device." - Frontend controller for SW-Hub (Views + Cloak).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -82,11 +82,15 @@ const SwHubCloak = {
   ipMap: new Map(),
   descMap: new Map(),
   cpMap: new Map(),
+  viewMap: new Map(),
+  groupMap: new Map(),
   inputIds: ['disc-caption', 'ifs-node', 'ifs-caption', 'ifs-cp-val'],
 
   NODE_PREFIXES: ['CORE-RTR', 'DIST-SW', 'EDGE-PE', 'AGG-RTR', 'WAN-GW', 'ACC-SW'],
   DESC_LABELS: ['Uplink-Backbone', 'Transit-Peer', 'Site-Trunk', 'Core-Link', 'Customer-EVC', 'Metro-Ring', 'Edge-Handoff'],
   CP_LABELS: ['Region-Alpha', 'Zone-North', 'Tier-1', 'Cluster-A', 'Site-West', 'Segment-Core', 'Group-Prime', 'Area-East'],
+  VIEW_LABELS: ['NOC Summary', 'Core Operations', 'WAN Overview', 'Edge Dashboard', 'Backbone Health', 'Site Telemetry'],
+  GROUP_LABELS: ['Ops-Group', 'NOC-Tabs', 'Network-Views', 'Regional-Dashboards'],
   IP_PREFIXES: ['198.51.100', '203.0.113', '192.0.2'],
 
   ensureToggleButton() {
@@ -98,7 +102,7 @@ const SwHubCloak = {
     btn.id = 'btn-cloak-toggle';
     btn.type = 'button';
     btn.className = 'sw-btn sw-btn-cloak';
-    btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, descriptions, and CPs for screenshots or live demos (Alt+Shift+C)';
+    btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, descriptions, views, and CPs for screenshots or live demos (Alt+Shift+C)';
     btn.innerHTML = '<span class="cloak-dot"></span><span id="cloak-btn-label">Cloak: OFF</span>';
     btn.addEventListener('click', () => this.toggle());
     connPill.parentNode.insertBefore(btn, connPill);
@@ -161,7 +165,6 @@ const SwHubCloak = {
       return `${portPart}${sep}${this.descMap.get(descPart)}`;
     }
 
-    // Preserve standard physical port names if there is no description
     if (/^(Ten|Gig|Fast|Eth|Po|Vl|Lo|xe-|et-|ge-|ae|Bundle|Port|Management|mgmt)/i.test(raw)) {
       return raw;
     }
@@ -184,18 +187,40 @@ const SwHubCloak = {
     return this.cpMap.get(raw);
   },
 
+  maskViewTitle(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    if (!this.viewMap.has(raw)) {
+      const idx = this.viewMap.size;
+      const lbl = this.VIEW_LABELS[idx % this.VIEW_LABELS.length];
+      const num = String(idx + 1).padStart(2, '0');
+      this.viewMap.set(raw, `${lbl} ${num}`);
+    }
+    return this.viewMap.get(raw);
+  },
+
+  maskViewGroup(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw || raw === 'NoViewGroup') return raw;
+    if (!this.groupMap.has(raw)) {
+      const idx = this.groupMap.size;
+      const lbl = this.GROUP_LABELS[idx % this.GROUP_LABELS.length];
+      const num = String(idx + 1).padStart(2, '0');
+      this.groupMap.set(raw, `${lbl}-${num}`);
+    }
+    return this.groupMap.get(raw);
+  },
+
   maskFreeText(text) {
     let out = String(text ?? '');
     if (!this.enabled || !out) return out;
 
-    // Mask active server names first
     const servers = [SwHubState.health?.orionServer, SwHubState.lastConn?.rawServer, SwHubState.lastConn?.orionWebServer].filter(Boolean);
     for (const s of servers) {
       const esc = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       out = out.replace(new RegExp(esc, 'gi'), 'orion-demo.example.local');
     }
 
-    // Mask any known real node names (longest first to prevent partial replacements)
     const nodes = Array.from(this.nodeMap.entries()).sort((a, b) => b[0].length - a[0].length);
     for (const [real, fake] of nodes) {
       if (real.length < 3) continue;
@@ -203,7 +228,6 @@ const SwHubCloak = {
       out = out.replace(new RegExp(esc, 'gi'), fake);
     }
 
-    // Mask any IPv4 addresses
     out = out.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, (ip) => this.maskIp(ip));
     return out;
   },
@@ -254,7 +278,6 @@ const SwHubCloak = {
     if (btn) btn.classList.toggle('active', this.enabled);
     setTextIfExists('cloak-btn-label', this.enabled ? 'CLOAK ACTIVE' : 'Cloak: OFF');
 
-    // Seed node/IP maps from current loaded rows before masking free-text inputs/logs
     if (this.enabled) {
       DiscoverUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
       IfSearchUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
@@ -270,10 +293,14 @@ const SwHubCloak = {
     if (IfSearchUI.gridOpen && IfSearchUI.selectedIfIds.size > 0) {
       IfSearchUI.openGraphGrid();
     }
+    if (document.getElementById('stage-manage-orionviews')) {
+      ViewsUI.renderViewsTable();
+      ViewsUI.renderPreviewTable();
+    }
 
     SwHubUI.log(
       this.enabled
-        ? 'Cloak Mode ENABLED: hostnames, IPs, descriptions, and CPs are masked; live Commits locked.'
+        ? 'Cloak Mode ENABLED: hostnames, IPs, descriptions, views, and CPs are masked; live writes locked.'
         : 'Cloak Mode DISABLED: real environment values restored.',
       this.enabled ? 'warn' : 'info'
     );
@@ -410,7 +437,7 @@ const SwHubUI = {
 #HUB_META_THWACK: https://thwack.solarwinds.com/members/your-handle
 #HUB_META_GITHUB: https://github.com/your-user/your-repo
 #HUB_META_EMAIL: optional@example.com
-#HUB_META_UPDATED: 2026-12-25
+#HUB_META_UPDATED: 2026-12-28
 #HUB_META_CREDITS: Inspired by the THWACK community.</pre>
       </details>
     `;
@@ -436,12 +463,17 @@ const SwHubUI = {
     setTextIfExists('mod-stage-file', mod.fileName);
 
     this.ensureCreditsControls();
+    ViewsUI.ensureStage();
 
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
     const isSearchIf   = (mod.id === 'search-interfaces');
+    const isViewsMgr   = (mod.id === 'manage-orionviews');
+    const isCustom     = (isDiscoverIf || isSearchIf || isViewsMgr);
+
     document.getElementById('stage-discover-interfaces').classList.toggle('hidden', !isDiscoverIf);
     document.getElementById('stage-search-interfaces').classList.toggle('hidden', !isSearchIf);
-    document.getElementById('stage-generic').classList.toggle('hidden', isDiscoverIf || isSearchIf);
+    document.getElementById('stage-manage-orionviews').classList.toggle('hidden', !isViewsMgr);
+    document.getElementById('stage-generic').classList.toggle('hidden', isCustom);
 
     if (isSearchIf) {
       IfSearchUI.ensureGraphControls();
@@ -449,7 +481,11 @@ const SwHubUI = {
       IfSearchUI.ensureSchemaLoaded();
     }
 
-    if (!isDiscoverIf && !isSearchIf) {
+    if (isViewsMgr) {
+      ViewsUI.ensureLoaded();
+    }
+
+    if (!isCustom) {
       const isPreview = /preview/i.test(mod.version || '');
       setTextIfExists('generic-status-tag', isPreview ? 'COMING SOON (PREVIEW)' : 'CLI / CUSTOM MODULE');
       setTextIfExists('generic-file-path', mod.relativePath || '');
@@ -533,6 +569,7 @@ const SwHubUI = {
           IfSearchUI.schemaLoaded = false;
           IfSearchUI.valuesCache.clear();
           IfSearchUI.metricCache.clear();
+          ViewsUI.viewsLoaded = false;
         }
       } else {
         dot.className = 'status-dot dot-down';
@@ -1091,7 +1128,6 @@ const IfSearchUI = {
   sortField: 'Node',
   sortAsc: true,
 
-  // Graphing & cross-module state
   selectedIfIds: new Set(),
   lastClickedIdx: null,
   expandedIfIds: new Set(),
@@ -1480,9 +1516,9 @@ const IfSearchUI = {
   getDisplayCellValue(row, field) {
     const raw = this.getCellValue(row, field);
     if (!SwHubCloak.enabled) return raw;
-    if (field === 'Node')      return SwHubCloak.maskNode(raw);
-    if (field === 'IPAddress') return SwHubCloak.maskIp(raw);
-    if (field === 'Caption')   return SwHubCloak.maskInterfaceCaption(raw);
+    if (field === 'Node')        return SwHubCloak.maskNode(raw);
+    if (field === 'IPAddress')   return SwHubCloak.maskIp(raw);
+    if (field === 'Caption')     return SwHubCloak.maskInterfaceCaption(raw);
     if (field.startsWith('CP:')) return SwHubCloak.maskCpValue(raw);
     return raw;
   },
@@ -1881,6 +1917,568 @@ const IfSearchUI = {
   }
 };
 // #endregion 04B. MODULE CONTROLLER - INTERFACE EXPLORER, TELEMETRY & GRAPHING (M3A+)
+
+// #region 04C. MODULE CONTROLLER - ORION VIEWS IMPORT / EXPORT MANAGER
+const ViewsUI = {
+  activeTab: 'export',
+  viewsLoaded: false,
+  views: [],
+  visibleViews: [],
+  selectedViewIds: new Set(),
+  lastViewIdx: null,
+  viewSortField: 'ViewGroupName',
+  viewSortAsc: true,
+
+  archives: [],
+  activeArchive: null,
+  previewRows: [],
+  visiblePreviewRows: [],
+  selectedPreviewKeys: new Set(),
+  lastPreviewIdx: null,
+
+  ensureStage() {
+    if (document.getElementById('stage-manage-orionviews')) return;
+    const generic = document.getElementById('stage-generic');
+    if (!generic || !generic.parentNode) return;
+
+    const stage = document.createElement('div');
+    stage.id = 'stage-manage-orionviews';
+    stage.className = 'hidden';
+    stage.innerHTML = `
+      <div class="views-tab-bar">
+        <button type="button" class="views-tab-btn active" id="views-tab-export" onclick="ViewsUI.switchTab('export')">1. Browse &amp; Export Live Views</button>
+        <button type="button" class="views-tab-btn" id="views-tab-import" onclick="ViewsUI.switchTab('import')">2. Local Archives &amp; Dry-Run Import (<span id="views-archive-count">0</span>)</button>
+        <span class="views-credit-note">Powered by Marc Netterfield's (mesverrum) ViewExporter / ViewImporter engine</span>
+      </div>
+
+      <!-- TAB 1: EXPORT LIVE VIEWS -->
+      <div id="views-pane-export">
+        <div class="sw-panel">
+          <div class="panel-header">
+            <div class="panel-header-left">
+              <h2>Live Orion Classic Views</h2>
+              <span class="sw-tag sw-tag-blue" id="views-live-count">0 views</span>
+            </div>
+            <div class="panel-header-right">
+              <button type="button" class="sw-btn sw-btn-secondary" onclick="ViewsUI.loadLiveViews(true)">Refresh Views</button>
+              <button type="button" class="sw-btn sw-btn-primary" id="btn-views-export-sel" disabled onclick="ViewsUI.exportViews(false)">Export Selected (0)</button>
+              <button type="button" class="sw-btn btn-handoff" id="btn-views-export-all" onclick="ViewsUI.exportViews(true)">Export All Views (.zip)</button>
+            </div>
+          </div>
+
+          <div class="table-toolbar">
+            <input type="text" id="views-filter" class="toolbar-search" placeholder="Filter by View Title, ViewGroup, Type, or ViewID..." oninput="ViewsUI.renderViewsTable()" />
+            <span class="scan-status-text" id="views-export-status">Select individual views (Shift+Click supported) or click Export All Views.</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="sw-table" id="views-live-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="views-master-check" onchange="ViewsUI.toggleMasterViewCheck(this)" /></th>
+                  <th class="sortable" onclick="ViewsUI.sortViews('ViewID')">ViewID</th>
+                  <th class="sortable" onclick="ViewsUI.sortViews('ViewGroupName')">View Group</th>
+                  <th class="sortable" onclick="ViewsUI.sortViews('ViewTitle')">View Title</th>
+                  <th class="sortable" onclick="ViewsUI.sortViews('ViewType')">Type</th>
+                  <th class="sortable" onclick="ViewsUI.sortViews('Columns')">Cols</th>
+                  <th class="sortable" onclick="ViewsUI.sortViews('ResourceCount')">Resources</th>
+                </tr>
+              </thead>
+              <tbody id="views-live-tbody">
+                <tr><td colspan="7" class="empty-state">Loading live Orion views...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: ARCHIVES & DRY-RUN IMPORT -->
+      <div id="views-pane-import" class="hidden">
+        <div class="sw-panel">
+          <div class="panel-header">
+            <div class="panel-header-left">
+              <h2>Local View Archives (<code>exports/views/</code>)</h2>
+              <span class="sw-tag sw-tag-neutral" id="views-arch-badge">0 archives</span>
+            </div>
+            <div class="panel-header-right">
+              <input type="file" id="views-upload-input" accept=".zip" class="hidden" onchange="ViewsUI.uploadArchive(this)" />
+              <button type="button" class="sw-btn sw-btn-secondary" onclick="document.getElementById('views-upload-input').click()">Upload Existing .zip</button>
+              <button type="button" class="sw-btn sw-btn-secondary" onclick="ViewsUI.loadArchives()">Refresh List</button>
+            </div>
+          </div>
+          <div class="panel-body tight" id="views-archives-list">
+            <div class="empty-state">No .zip view archives found in exports/views/ yet.</div>
+          </div>
+        </div>
+
+        <div class="sw-panel" id="views-preview-panel">
+          <div class="panel-header">
+            <div class="panel-header-left">
+              <h2 id="views-preview-title">Dry-Run Import Preview</h2>
+              <span class="sw-tag sw-tag-warn" id="views-preview-badge">DRY-RUN</span>
+            </div>
+            <div class="panel-header-right">
+              <label class="ifs-graph-label">If View Exists:
+                <select id="views-conflict-policy" class="ifs-graph-select">
+                  <option value="Skip" selected>Skip Existing (Safest)</option>
+                  <option value="CreateCopy">Create Restored Copy</option>
+                  <option value="Add">Append Resources to Existing</option>
+                  <option value="Replace">Replace Existing Resources</option>
+                </select>
+              </label>
+              <button type="button" class="sw-btn sw-btn-primary" id="btn-views-import" disabled onclick="ViewsUI.commitImport()">Import Selected (0)</button>
+            </div>
+          </div>
+
+          <div class="table-toolbar">
+            <input type="text" id="views-preview-filter" class="toolbar-search" placeholder="Filter archive views by Title, Group, Type, or Status..." oninput="ViewsUI.renderPreviewTable()" />
+            <span class="scan-status-text" id="views-import-status">Click "Preview / Import" on any archive above to inspect its contents safely before importing.</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="sw-table">
+              <thead>
+                <tr>
+                  <th class="col-check"><input type="checkbox" id="views-preview-master" onchange="ViewsUI.toggleMasterPreviewCheck(this)" /></th>
+                  <th>Status</th>
+                  <th>Archive Group</th>
+                  <th>View Title</th>
+                  <th>Type</th>
+                  <th>Resources</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="views-preview-tbody">
+                <tr><td colspan="7" class="empty-state">Select a .zip archive above to run a Dry-Run comparison against the active Orion server.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    generic.parentNode.insertBefore(stage, generic);
+  },
+
+  switchTab(tab) {
+    this.activeTab = tab;
+    document.getElementById('views-tab-export')?.classList.toggle('active', tab === 'export');
+    document.getElementById('views-tab-import')?.classList.toggle('active', tab === 'import');
+    document.getElementById('views-pane-export')?.classList.toggle('hidden', tab !== 'export');
+    document.getElementById('views-pane-import')?.classList.toggle('hidden', tab !== 'import');
+    if (tab === 'import') this.loadArchives();
+  },
+
+  async ensureLoaded() {
+    this.ensureStage();
+    await Promise.all([
+      this.viewsLoaded ? Promise.resolve() : this.loadLiveViews(false),
+      this.loadArchives()
+    ]);
+  },
+
+  async loadLiveViews(force = false) {
+    if (this.viewsLoaded && !force) return;
+    const status = document.getElementById('views-export-status');
+    if (status) status.textContent = 'Querying live Orion.Views...';
+
+    try {
+      const res = await SwHubApi.getJson('/api/modules/views/list');
+      if (!res.ok) {
+        if (status) status.textContent = `Error: ${SwHubCloak.maskFreeText(res.error)}`;
+        SwHubUI.log(`Failed listing Orion views: ${res.error}`, 'err');
+        return;
+      }
+
+      this.views = asArray(res.data?.Views);
+      this.viewsLoaded = true;
+      this.selectedViewIds.clear();
+      this.lastViewIdx = null;
+      const srv = SwHubCloak.maskServer(res.server);
+      if (status) status.textContent = `Loaded ${this.views.length} view(s) from ${srv} in ${(res.elapsedMs / 1000).toFixed(2)}s.`;
+      SwHubUI.log(`Loaded ${this.views.length} Orion classic view(s).`, 'ok');
+      this.renderViewsTable();
+    } catch (err) {
+      if (status) status.textContent = `Network error: ${err.message}`;
+      SwHubUI.log(`Views list network error: ${err.message}`, 'err');
+    }
+  },
+
+  sortViews(field) {
+    if (this.viewSortField === field) this.viewSortAsc = !this.viewSortAsc;
+    else { this.viewSortField = field; this.viewSortAsc = true; }
+    this.renderViewsTable();
+  },
+
+  updateExportButton() {
+    const btn = document.getElementById('btn-views-export-sel');
+    if (!btn) return;
+    const c = this.selectedViewIds.size;
+    btn.disabled = (c === 0);
+    btn.textContent = `Export Selected (${c})`;
+  },
+
+  toggleMasterViewCheck(el) {
+    if (el.checked) this.visibleViews.forEach(v => this.selectedViewIds.add(Number(v.ViewID)));
+    else this.visibleViews.forEach(v => this.selectedViewIds.delete(Number(v.ViewID)));
+    this.renderViewsTable();
+  },
+
+  handleViewRowClick(e, idx, viewId) {
+    const id = Number(viewId);
+    const isCb = (e.target.type === 'checkbox');
+    const targetState = isCb ? e.target.checked : !this.selectedViewIds.has(id);
+
+    if (e.shiftKey && this.lastViewIdx !== null) {
+      const s = Math.min(this.lastViewIdx, idx);
+      const end = Math.max(this.lastViewIdx, idx);
+      for (let i = s; i <= end; i++) {
+        const v = this.visibleViews[i];
+        if (v) {
+          if (targetState) this.selectedViewIds.add(Number(v.ViewID));
+          else this.selectedViewIds.delete(Number(v.ViewID));
+        }
+      }
+    } else {
+      if (targetState) this.selectedViewIds.add(id);
+      else this.selectedViewIds.delete(id);
+    }
+
+    this.lastViewIdx = idx;
+    this.renderViewsTable();
+  },
+
+  renderViewsTable() {
+    const tbody = document.getElementById('views-live-tbody');
+    if (!tbody) return;
+    const q = (document.getElementById('views-filter')?.value || '').trim().toLowerCase();
+
+    let list = this.views.filter(v => {
+      if (!q) return true;
+      const title = SwHubCloak.maskViewTitle(v.ViewTitle).toLowerCase();
+      const group = SwHubCloak.maskViewGroup(v.ViewGroupName).toLowerCase();
+      return (
+        title.includes(q) ||
+        group.includes(q) ||
+        String(v.ViewType || '').toLowerCase().includes(q) ||
+        String(v.ViewID || '').includes(q)
+      );
+    });
+
+    const f = this.viewSortField;
+    const dir = this.viewSortAsc ? 1 : -1;
+    list.sort((a, b) => {
+      const av = a[f] ?? '';
+      const bv = b[f] ?? '';
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+
+    this.visibleViews = list;
+    setTextIfExists('views-live-count', `${list.length} / ${this.views.length} views`);
+    this.updateExportButton();
+
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No matching Orion views.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    list.forEach((v, idx) => {
+      const id = Number(v.ViewID);
+      const isSel = this.selectedViewIds.has(id);
+      const tr = document.createElement('tr');
+      if (isSel) tr.classList.add('row-selected');
+      tr.innerHTML = `
+        <td class="col-check"><input type="checkbox" ${isSel ? 'checked' : ''} /></td>
+        <td class="mono-cell">${id}</td>
+        <td>${escHtml(SwHubCloak.maskViewGroup(v.ViewGroupName))}</td>
+        <td><strong>${escHtml(SwHubCloak.maskViewTitle(v.ViewTitle))}</strong></td>
+        <td>${escHtml(v.ViewType || '-')}</td>
+        <td class="mono-cell">${v.Columns || 0}</td>
+        <td class="mono-cell">${v.ResourceCount || 0}</td>
+      `;
+      tr.addEventListener('click', (e) => this.handleViewRowClick(e, idx, id));
+      tbody.appendChild(tr);
+    });
+  },
+
+  async exportViews(all = false) {
+    const ids = Array.from(this.selectedViewIds);
+    if (!all && ids.length === 0) return;
+
+    const label = all ? 'ALL Orion views' : `${ids.length} selected view(s)`;
+    const btnSel = document.getElementById('btn-views-export-sel');
+    const btnAll = document.getElementById('btn-views-export-all');
+    const status = document.getElementById('views-export-status');
+    btnSel.disabled = true;
+    btnAll.disabled = true;
+    status.textContent = `Exporting ${label} via bulk SWIS queries (Ludicrous Speed)...`;
+    SwHubUI.log(`Starting Orion Views export (${label})...`);
+
+    try {
+      const res = await SwHubApi.postJson('/api/modules/views/export', all ? { exportAll: true } : { viewIds: ids });
+      if (!res.ok) {
+        status.textContent = `Export failed: ${SwHubCloak.maskFreeText(res.error)}`;
+        SwHubUI.log(`Views export failed: ${res.error}`, 'err');
+        return;
+      }
+
+      const d = res.data;
+      status.innerHTML = `Exported <strong>${d.ViewCount}</strong> view(s) (${d.ResourceCount} resources) to <code>${escHtml(d.ArchiveName)}</code> (${d.SizeKB} KB) in ${(res.elapsedMs / 1000).toFixed(1)}s. <a class="credits-link" href="/api/modules/views/download?file=${encodeURIComponent(d.ArchiveName)}">Download .zip</a>`;
+      SwHubUI.log(`Exported ${d.ViewCount} view(s) to ${d.ArchiveName} (${d.SizeKB} KB).`, 'ok');
+      await this.loadArchives();
+      SwHubUI.loadLogs();
+    } catch (err) {
+      status.textContent = `Network error: ${err.message}`;
+      SwHubUI.log(`Views export network error: ${err.message}`, 'err');
+    } finally {
+      btnAll.disabled = false;
+      this.updateExportButton();
+    }
+  },
+
+  async loadArchives() {
+    const box = document.getElementById('views-archives-list');
+    try {
+      const res = await SwHubApi.getJson('/api/modules/views/archives');
+      if (!res.ok) return;
+      this.archives = asArray(res.data?.Archives);
+      setTextIfExists('views-archive-count', this.archives.length);
+      setTextIfExists('views-arch-badge', `${this.archives.length} archive${this.archives.length === 1 ? '' : 's'}`);
+      if (!box) return;
+
+      if (this.archives.length === 0) {
+        box.innerHTML = '<div class="empty-state">No .zip archives in exports/views/ yet. Export views on Tab 1 or click Upload Existing .zip.</div>';
+        return;
+      }
+
+      box.innerHTML = this.archives.map(a => `
+        <div class="views-arch-row ${this.activeArchive === a.name ? 'active' : ''}">
+          <div>
+            <div class="views-arch-name">${escHtml(a.name)}</div>
+            <div class="views-arch-meta">${escHtml(a.modified)} &bull; ${escHtml(a.sizeKB)} KB</div>
+          </div>
+          <div class="views-arch-actions">
+            <button type="button" class="btn-row-graph" onclick="ViewsUI.previewArchive('${escHtml(a.name)}')">Preview / Import</button>
+            <a class="btn-row-graph" href="/api/modules/views/download?file=${encodeURIComponent(a.name)}">Download</a>
+          </div>
+        </div>
+      `).join('');
+    } catch (err) {
+      SwHubUI.log(`Failed loading view archives: ${err.message}`, 'warn');
+    }
+  },
+
+  async uploadArchive(inputEl) {
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+    const status = document.getElementById('views-import-status');
+    status.textContent = `Uploading ${file.name}...`;
+
+    try {
+      const res = await fetch(`/api/modules/views/upload?fileName=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        status.textContent = `Upload failed: ${data.error}`;
+        SwHubUI.log(`Archive upload failed: ${data.error}`, 'err');
+        return;
+      }
+      SwHubUI.log(`Uploaded view archive: ${data.fileName} (${data.sizeKB} KB).`, 'ok');
+      await this.loadArchives();
+      await this.previewArchive(data.fileName);
+    } catch (err) {
+      status.textContent = `Upload error: ${err.message}`;
+    } finally {
+      inputEl.value = '';
+    }
+  },
+
+  async previewArchive(archiveName) {
+    this.activeArchive = archiveName;
+    this.loadArchives();
+    const status = document.getElementById('views-import-status');
+    const tbody  = document.getElementById('views-preview-tbody');
+    setTextIfExists('views-preview-title', `Dry-Run Preview: ${archiveName}`);
+    status.textContent = `Unpacking ${archiveName} and checking against live Orion.Views...`;
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Inspecting archive...</td></tr>';
+
+    try {
+      const res = await SwHubApi.postJson('/api/modules/views/preview', { archiveName });
+      if (!res.ok) {
+        status.textContent = `Preview failed: ${SwHubCloak.maskFreeText(res.error)}`;
+        tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Error: ${escHtml(SwHubCloak.maskFreeText(res.error))}</td></tr>`;
+        return;
+      }
+
+      this.previewRows = asArray(res.data?.Views);
+      this.selectedPreviewKeys.clear();
+      this.lastPreviewIdx = null;
+      const newCount = this.previewRows.filter(r => !r.ExistsInOrion).length;
+      const exCount  = this.previewRows.length - newCount;
+      status.textContent = `Archive contains ${this.previewRows.length} view(s): ${newCount} NEW, ${exCount} already exist on ${SwHubCloak.maskServer(res.server)}.`;
+      SwHubUI.log(`Previewed ${archiveName}: ${this.previewRows.length} view(s) (${newCount} new, ${exCount} existing).`, 'ok');
+      this.renderPreviewTable();
+    } catch (err) {
+      status.textContent = `Preview error: ${err.message}`;
+    }
+  },
+
+  updateImportButton() {
+    const btn = document.getElementById('btn-views-import');
+    if (!btn) return;
+    const c = this.selectedPreviewKeys.size;
+    if (SwHubCloak.enabled) {
+      btn.disabled = true;
+      btn.textContent = 'Import Locked (Cloak Mode)';
+    } else {
+      btn.disabled = (c === 0 || !this.activeArchive);
+      btn.textContent = `Import Selected (${c})`;
+    }
+  },
+
+  toggleMasterPreviewCheck(el) {
+    if (el.checked) this.visiblePreviewRows.forEach(r => this.selectedPreviewKeys.add(r.Key));
+    else this.visiblePreviewRows.forEach(r => this.selectedPreviewKeys.delete(r.Key));
+    this.renderPreviewTable();
+  },
+
+  handlePreviewRowClick(e, idx, key) {
+    const isCb = (e.target.type === 'checkbox');
+    const targetState = isCb ? e.target.checked : !this.selectedPreviewKeys.has(key);
+
+    if (e.shiftKey && this.lastPreviewIdx !== null) {
+      const s = Math.min(this.lastPreviewIdx, idx);
+      const end = Math.max(this.lastPreviewIdx, idx);
+      for (let i = s; i <= end; i++) {
+        const r = this.visiblePreviewRows[i];
+        if (r) {
+          if (targetState) this.selectedPreviewKeys.add(r.Key);
+          else this.selectedPreviewKeys.delete(r.Key);
+        }
+      }
+    } else {
+      if (targetState) this.selectedPreviewKeys.add(key);
+      else this.selectedPreviewKeys.delete(key);
+    }
+
+    this.lastPreviewIdx = idx;
+    this.renderPreviewTable();
+  },
+
+  renderPreviewTable() {
+    const tbody = document.getElementById('views-preview-tbody');
+    if (!tbody) return;
+    const q = (document.getElementById('views-preview-filter')?.value || '').trim().toLowerCase();
+
+    const list = this.previewRows.filter(r => {
+      if (!q) return true;
+      const t = SwHubCloak.maskViewTitle(r.ViewTitle).toLowerCase();
+      const g = SwHubCloak.maskViewGroup(r.ViewGroupName).toLowerCase();
+      return t.includes(q) || g.includes(q) || String(r.ViewType || '').toLowerCase().includes(q) || String(r.Status || '').toLowerCase().includes(q);
+    });
+
+    this.visiblePreviewRows = list;
+    this.updateImportButton();
+
+    if (list.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No matching views in preview.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = '';
+    list.forEach((r, idx) => {
+      const isSel = this.selectedPreviewKeys.has(r.Key);
+      const pillCls = (r.Status === 'IMPORTED') ? 'pill-added'
+        : (r.Status === 'FAILED') ? 'pill-failed'
+        : (r.Status === 'NEW') ? 'pill-up' : 'pill-dry';
+
+      const tr = document.createElement('tr');
+      if (isSel) tr.classList.add('row-selected');
+      tr.innerHTML = `
+        <td class="col-check"><input type="checkbox" ${isSel ? 'checked' : ''} /></td>
+        <td><span class="sw-pill ${pillCls}">${escHtml(r.Status)}</span></td>
+        <td>${escHtml(SwHubCloak.maskViewGroup(r.ViewGroupName))}</td>
+        <td><strong>${escHtml(SwHubCloak.maskViewTitle(r.ViewTitle))}</strong></td>
+        <td>${escHtml(r.ViewType || '-')}</td>
+        <td class="mono-cell">${r.ResourceCount || 0}</td>
+        <td class="mono-cell">${escHtml(SwHubCloak.maskFreeText(r.Message || ''))}</td>
+      `;
+      tr.addEventListener('click', (e) => this.handlePreviewRowClick(e, idx, r.Key));
+      tbody.appendChild(tr);
+    });
+  },
+
+  async commitImport() {
+    if (SwHubCloak.enabled) {
+      alert('Live view imports are locked while Cloak / Demo Mode is active.');
+      return;
+    }
+
+    const keys = Array.from(this.selectedPreviewKeys);
+    if (keys.length === 0 || !this.activeArchive) return;
+
+    const policy = document.getElementById('views-conflict-policy').value;
+    const srv    = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || 'Orion';
+    const warnExtra = (policy === 'Replace')
+      ? '\n\nWARNING: "Replace Existing Resources" will DELETE existing widgets on matching views before restoring from backup!'
+      : '';
+
+    const ok = confirm(`IMPORT ${keys.length} view(s) from "${this.activeArchive}" into "${srv}"?\n\nConflict policy: ${policy}${warnExtra}`);
+    if (!ok) return;
+
+    const btn    = document.getElementById('btn-views-import');
+    const status = document.getElementById('views-import-status');
+    btn.disabled = true;
+    btn.textContent = 'Importing...';
+    status.textContent = `Importing ${keys.length} view(s) into ${srv}...`;
+    SwHubUI.log(`Importing ${keys.length} view(s) from ${this.activeArchive} (policy=${policy})...`, 'warn');
+
+    try {
+      const res = await SwHubApi.postJson('/api/modules/views/import', {
+        archiveName: this.activeArchive,
+        selectedKeys: keys,
+        conflictPolicy: policy,
+        commit: true
+      });
+
+      if (!res.ok) {
+        status.textContent = `Import failed: ${res.error}`;
+        SwHubUI.log(`Views import failed: ${res.error}`, 'err');
+        return;
+      }
+
+      const d = res.data;
+      const byKey = new Map(asArray(d.Results).map(x => [x.Key, x]));
+      this.previewRows.forEach(r => {
+        if (byKey.has(r.Key)) {
+          const upd = byKey.get(r.Key);
+          r.Status  = upd.Status;
+          r.Message = upd.Message;
+          if (upd.Status === 'IMPORTED' || upd.Status === 'SKIPPED') {
+            this.selectedPreviewKeys.delete(r.Key);
+          }
+        }
+      });
+
+      status.textContent = `Import complete in ${(res.elapsedMs / 1000).toFixed(1)}s - Imported: ${d.ImportedCount}, Skipped: ${d.SkippedCount}, Failed: ${d.FailedCount}.`;
+      SwHubUI.log(`Views import finished: ${d.ImportedCount} imported, ${d.SkippedCount} skipped, ${d.FailedCount} failed.`, d.FailedCount > 0 ? 'warn' : 'ok');
+
+      this.viewsLoaded = false;
+      this.renderPreviewTable();
+      SwHubUI.loadLogs();
+    } catch (err) {
+      status.textContent = `Import network error: ${err.message}`;
+    } finally {
+      this.updateImportButton();
+    }
+  }
+};
+// #endregion 04C. MODULE CONTROLLER - ORION VIEWS IMPORT / EXPORT MANAGER
 
 // #region 05. BOOTSTRAP & KEYBOARD SHORTCUTS
 window.addEventListener('DOMContentLoaded', async () => {

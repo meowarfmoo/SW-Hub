@@ -12,3 +12,8 @@ legacy_inbox/
 # OS & editor noise
 .DS_Store
 Thumbs.db
+
+# Local module exports & view archives (keep out of public GitHub!)
+exports/
+ArchivedViews/
+*.zip

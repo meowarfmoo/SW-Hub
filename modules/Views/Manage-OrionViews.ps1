@@ -68,7 +68,7 @@ function Get-NodeText {
     return [string]$v
 }
 
-function Ensure-SwisConn {
+function Get-SwisConn {
     if ($SwisConnection) { return $SwisConnection }
     $connectParams = @{ NonInteractive = $quietMode }
     if ($Mode) { $connectParams.Mode = $Mode }
@@ -164,7 +164,7 @@ switch ($Action) {
     # ACTION 1: LIST LIVE ORION VIEWS
     # ------------------------------------------------------------------
     'ListViews' {
-        $swis = Ensure-SwisConn
+        $swis = Get-SwisConn
 
         $views = @(Get-SwisData -SwisConnection $swis -Query @"
 SELECT ViewID, ViewTitle, ViewGroupName, ViewGroup, ViewType, ViewGroupPosition, Columns, NOCView
@@ -217,7 +217,7 @@ ORDER BY ViewGroupName, ViewGroupPosition, ViewTitle
     # ACTION 2: EXPORT SELECTED (OR ALL) VIEWS TO ZIP ARCHIVE
     # ------------------------------------------------------------------
     'ExportViews' {
-        $swis = Ensure-SwisConn
+        $swis = Get-SwisConn
 
         $targetIds = @($ViewIds | Where-Object { $_ -gt 0 } | Select-Object -Unique)
         if ($ExportAll -or $targetIds.Count -eq 0) {
@@ -377,7 +377,7 @@ INNER JOIN Orion.Resources r ON r.ViewID = v.ViewID
     # ------------------------------------------------------------------
     'PreviewArchive' {
         $zipPath = Get-ArchiveSafePath -Name $ArchiveName
-        $swis    = Ensure-SwisConn
+        $swis    = Get-SwisConn
 
         $archiveViews = @(Read-ArchiveViews -ZipPath $zipPath)
         $liveViews    = @(Get-SwisData -SwisConnection $swis -Query "SELECT ViewID, ViewTitle, ViewGroupName FROM Orion.Views")
@@ -435,7 +435,7 @@ INNER JOIN Orion.Resources r ON r.ViewID = v.ViewID
             throw "No views selected for import."
         }
 
-        $swis         = Ensure-SwisConn
+        $swis         = Get-SwisConn
         $archiveViews = @(Read-ArchiveViews -ZipPath $zipPath)
         $keySet       = [System.Collections.Generic.HashSet[string]]::new([string[]]$keys, [System.StringComparer]::OrdinalIgnoreCase)
         $selected     = @($archiveViews | Where-Object { $keySet.Contains($_.Key) })

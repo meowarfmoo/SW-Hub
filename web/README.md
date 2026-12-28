@@ -2,7 +2,7 @@
 
 > *"Where we're going, we don't need IIS."*
 
-This folder contains the standalone PowerShell HTTP server (`Start-SwHubWeb.ps1`), the single-page web interface (`index.html`), and its zero-dependency frontend assets (`swhub.css`, `swhub.js`, and `swhub-charts.js`).
+This folder contains the standalone PowerShell HTTP server (`Start-SwHubWeb.ps1`), the single-page web interface (`index.html`), and its zero-dependency modular frontend assets (`swhub.css`, `swhub-charts.js`, `swhub-core.js`, `swhub-discover.js`, `swhub-interfaces.js`, `swhub-volumes.js`, and `swhub-views.js`).
 
 ---
 
@@ -24,8 +24,10 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
 
 ## Key Shell Features
 
-* **3-Zone Anchored Top Bar:** Brand on the left, live SWIS server pill centered independently (ready for future Dev/Prod quick-toggle), and fixed-width **Cloak** + action buttons on the right so resizing the server label never shifts a button under your cursor.
-* **Cloak / Demo Mode (`Alt+Shift+C`):** Deterministically masks server/web engine names, paths, node captions, IPv4 addresses (RFC 5737), interface descriptions, view/group titles, CP values, and console/log output without re-querying Orion, while locking live Commits and Imports.
+* **3-Zone Anchored Top Bar:** Brand on the left, live SWIS server pill + Permissions pill centered independently, and fixed-width **Cloak** + action buttons on the right so resizing the server label never shifts a button under your cursor.
+* **Orion User Permissions Indicators:** Live `Orion.Accounts` lookup (supporting direct accounts and Windows AD group inheritance) renders a top-bar role pill (`ADMIN`, `SCOPED`, `READ-ONLY`, `PERMS ?`), per-module access badges, and an advisory Permissions inspection modal.
+* **Clean Sidebar Navigation:** Pins core entity categories (`Nodes` -> `Interfaces` -> `Volumes`) above a subtle divider before utility categories (`Views`), and tucks `v0.1.0-preview` placeholders into a collapsed **Coming Soon** drawer.
+* **Cloak / Demo Mode (`Alt+Shift+C`):** Deterministically masks server/web engine names, local paths, account/AD group names, node captions, IPv4 addresses (RFC 5737), interface descriptions, volume captions/paths, view/group titles, CP values, and console/log output without re-querying Orion, while locking live Commits, Removals, and Imports.
 * **Info / Credits Modal:** Auto-injected into every module header from `#HUB_META_*` script tags with clickable THWACK/GitHub/email links and a copy-paste contributor template.
 
 ---
@@ -34,23 +36,27 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
 
 | File | Role |
 |---|---|
-| `Start-SwHubWeb.ps1` | Local `.NET HttpListener` server, RAM-only session state, `#HUB_META_*` scanner (top 30 lines), static/ZIP file serving, and JSON API router. |
+| `Start-SwHubWeb.ps1` | Local `.NET HttpListener` server, RAM-only session state, `#HUB_META_*` scanner (top 30 lines), `Orion.Accounts` permissions inspector, static/ZIP file serving, and JSON API router. |
 | `index.html` | Single-page console shell: top nav bar, dynamic sidebar, Overview KPIs, module stages, Log Viewer, and Connection modal. |
-| `assets/swhub.css` | SolarWinds UI palette, 3-zone topbar grid, responsive tables, CP filter chips, Cloak Mode, charts, Views tabs, and Wireframe Blueprint modal styles. |
-| `assets/swhub.js` | `SwHubCloak` engine, `SwHubUI` core controller, `DiscoverUI`, `IfSearchUI` (telemetry, graphing, Discovery handoff), and `ViewsUI` (export, Dry-Run import, wireframe layout modal). |
-| `assets/swhub-charts.js` | Zero-dependency vanilla SVG chart engine with `StatCollection` polling-cycle normalization, hover crosshairs, and Combined Total rollup. |
+| `assets/swhub.css` | SolarWinds UI palette, 3-zone topbar grid, permissions badges, responsive tables, capacity bars, CP filter chips, Cloak Mode, charts, Views tabs, and Wireframe Blueprint modal styles. |
+| `assets/swhub-charts.js` | Zero-dependency vanilla SVG chart engine with `StatCollection` polling-cycle normalization, hover crosshairs, byte/bit/pct formatters, and Combined Total rollup. |
+| `assets/swhub-core.js` | `SwHubApi`, `SwHubState`, `SwHubCloak` engine, `SwHubUI` shell, Permissions modal, Info/Credits modal, clean sidebar renderer, logs, and bootstrap. |
+| `assets/swhub-discover.js` | `DiscoverUI` controller for Up/Up Interface Discovery Dry-Run and selective commit. |
+| `assets/swhub-interfaces.js` | `IfSearchUI` controller for Interface Explorer, live telemetry, Interface CP filters, polling-aware charts, and **Send to Discovery** handoff. |
+| `assets/swhub-volumes.js` | `VolumeUI` controller for Volume Explorer & Audit, capacity bars, audit presets, Volume CP filters, `Orion.VolumeUsageHistory` charts, and Dry-Run cleanup. |
+| `assets/swhub-views.js` | `ViewsUI` controller for Orion Views Export, Dry-Run Import, and interactive Wireframe Layout Blueprint modal. |
 
 ---
 
 ## Active API Endpoints
 
-### Core & Lookups
-* `GET /api/health` - Returns active server, connection mode, and credential vault status.
-* `POST /api/connection/test` - Tests or switches the active SWIS server/mode in RAM and returns live Node/Interface counts.
-* `GET /api/modules` - Dynamically scans `modules/` for `#HUB_META_*` scripts (including attribution headers).
+### Core, Permissions & Lookups
+* `GET /api/health` - Returns active server, connection mode, credential vault status, and cached permissions.
+* `POST /api/connection/test` - Tests or switches the active SWIS server/mode in RAM and returns live Node/Interface counts plus `Orion.Accounts` permissions.
+* `GET /api/modules` - Dynamically scans `modules/` for `#HUB_META_*` scripts (including permissions and attribution headers).
 * `GET /api/lookups/nodes` - Returns live distinct `Vendor` and `MachineType` values for filter dropdowns.
-* `GET /api/cp/schema?entity=Interfaces` - Pulls live Custom Property definitions scoped to the requested entity.
-* `GET /api/cp/values?entity=Interfaces&field=<Name>` - Returns configured + live distinct values for a Custom Property.
+* `GET /api/cp/schema?entity=<Entity>` - Pulls live Custom Property definitions scoped to `Interfaces`, `Nodes`, `Volumes`, or `Alerts`.
+* `GET /api/cp/values?entity=<Entity>&field=<Name>` - Returns configured + live distinct values for a Custom Property.
 * `GET /api/logs` / `GET /api/logs?file=<name>` - Lists daily logs or tails the last 400 lines of a specific log.
 * `POST /api/shutdown` - Cleanly stops the local listener loop.
 
@@ -59,6 +65,11 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
 * `POST /api/modules/discover-interfaces/commit` - Commits only the user-selected `NodeID:ifIndex` rows.
 * `POST /api/modules/search-interfaces/query` - Runs `Search-Interfaces.ps1` with live telemetry, optional `minLiveBps` idle filter, and stacked CP filters.
 * `POST /api/modules/search-interfaces/metrics` - Queries `Orion.NPM.InterfaceTraffic` / `InterfaceErrors` alongside live `StatCollection` intervals for polling-aware graphing.
+
+### Volumes Module
+* `POST /api/modules/search-volumes/query` - Runs `Search-Volumes.ps1` with capacity telemetry, audit presets, stale sync detection, and stacked Volume CP filters.
+* `POST /api/modules/search-volumes/metrics` - Queries `Orion.VolumeUsageHistory` (`PercentDiskUsed`, `DiskUsed`, `DiskSize`) alongside live `StatCollection` intervals.
+* `POST /api/modules/search-volumes/remove` - Runs `Search-Volumes.ps1 -Action PreviewDelete` in Dry-Run mode (or commits `Remove-SwisObject` when `commit: true`).
 
 ### Orion Views Manager
 * `GET /api/modules/views/list` - Lists live classic Orion views with column and widget counts.

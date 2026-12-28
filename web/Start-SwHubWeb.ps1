@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (M3A+ Graphing & Views).
+# Zero-dependency PowerShell HTTP server for SW-Hub (v0.5 - Permissions & Views).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -26,10 +26,12 @@ $CoreModule       = Join-Path $HubRoot "core\SwHub.Core.psm1"
 Import-Module $CoreModule -Force
 $script:HubConfig = Get-SwHubConfig -ConfigPath $ConfigPath
 
+# Session state lives strictly in RAM - nothing sensitive ever touches disk.
 $script:Session = [ordered]@{
     OrionServer    = $script:HubConfig.OrionServer
     ConnectionMode = if ($script:HubConfig.ConnectionMode) { $script:HubConfig.ConnectionMode } else { "Auto" }
     Credential     = $null
+    Permissions    = $null
     LastStatus     = "Untested"
     LastChecked    = $null
     ShutdownFlag   = $false
@@ -110,6 +112,24 @@ function Get-SwHubActiveSwis {
     $isOrionBox   = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
     $effective    = if ($targetMode -eq "Auto") { if ($isOrionBox) { "Local" } else { "Remote" } } else { $targetMode }
 
+    $isWindowsTrusted = ($effective -eq "Local")
+    $accountHint      = ""
+
+    if ($isWindowsTrusted) {
+        try { $accountHint = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $accountHint = $env:USERNAME }
+    } else {
+        if ($script:Session.Credential) {
+            $accountHint = $script:Session.Credential.UserName
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:SWHUB_USER)) {
+            $accountHint = $env:SWHUB_USER.Trim()
+        } elseif ($script:HubConfig.CredentialPath -and (Test-Path $script:HubConfig.CredentialPath)) {
+            try {
+                $tmpCred = Import-Clixml -Path $script:HubConfig.CredentialPath
+                if ($tmpCred -and $tmpCred.UserName) { $accountHint = $tmpCred.UserName }
+            } catch { }
+        }
+    }
+
     if ($targetServer -eq $script:HubConfig.OrionServer -or $effective -eq "Local") {
         $connArgs = @{
             ConfigPath     = $ConfigPath
@@ -131,16 +151,173 @@ function Get-SwHubActiveSwis {
     }
 
     return [PSCustomObject]@{
-        Swis          = $swis
-        TargetServer  = $targetServer
-        TargetMode    = $targetMode
-        EffectiveMode = $effective
+        Swis             = $swis
+        TargetServer     = $targetServer
+        TargetMode       = $targetMode
+        EffectiveMode    = $effective
+        AccountHint      = $accountHint
+        IsWindowsTrusted = $isWindowsTrusted
+    }
+}
+
+function Get-SwHubAccountPermissions {
+    param(
+        [Parameter(Mandatory)] $Swis,
+        [string]$AccountHint,
+        [bool]$IsWindowsTrusted = $false
+    )
+
+    $displayAcct = if (-not [string]::IsNullOrWhiteSpace($AccountHint)) { $AccountHint.Trim() } else { "Unknown" }
+
+    $result = [ordered]@{
+        accountName           = $displayAcct
+        resolved              = $false
+        source                = "Unverified"
+        matchedAccounts       = @()
+        allowAdmin            = $false
+        allowNodeManagement   = $false
+        allowCustomize        = $false
+        allowAlertManagement  = $false
+        allowReportManagement = $false
+        allowUnmanage         = $false
+        note                  = ""
+    }
+
+    if ($displayAcct -eq "Unknown") {
+        $result.note = "Could not determine active account name for permission lookup. Advisory checks set to Unverified."
+        return $result
+    }
+
+    $isTruthy = {
+        param($v)
+        if ($null -eq $v -or $v -is [System.DBNull]) { return $false }
+        if ($v -is [bool]) { return $v }
+        $s = ([string]$v).Trim().ToLowerInvariant()
+        return ($s -in @('y', 'yes', 'true', '1'))
+    }
+
+    try {
+        $allAccounts = @(Get-SwisData -SwisConnection $Swis -Query @"
+SELECT AccountID, AccountType, Enabled,
+       AllowAdmin, AllowNodeManagement, AllowCustomize,
+       AllowReportManagement, AllowAlertManagement, AllowUnmanage
+FROM Orion.Accounts
+"@)
+
+        if ($allAccounts.Count -eq 0) {
+            $result.note = "Orion.Accounts returned no rows for this session (restricted query scope)."
+            return $result
+        }
+
+        $matched      = [System.Collections.Generic.List[object]]::new()
+        $matchedNames = [System.Collections.Generic.List[string]]::new()
+        $sources      = [System.Collections.Generic.HashSet[string]]::new()
+
+        $normTarget  = $displayAcct.ToLowerInvariant()
+        $shortTarget = if ($normTarget -match '\\([^\\]+)$') { $Matches[1] } elseif ($normTarget -match '^([^@]+)@') { $Matches[1] } else { $normTarget }
+
+        # 1. Direct AccountID match (exact first, then short-name fallback)
+        foreach ($a in $allAccounts) {
+            if ($null -ne $a.Enabled -and -not (& $isTruthy $a.Enabled)) { continue }
+            $aid = ([string]$a.AccountID).Trim().ToLowerInvariant()
+            if ($aid -eq $normTarget) {
+                $matched.Add($a)
+                $matchedNames.Add([string]$a.AccountID)
+                [void]$sources.Add("Direct Account")
+            }
+        }
+
+        if ($matched.Count -eq 0 -and $shortTarget -ne $normTarget) {
+            foreach ($a in $allAccounts) {
+                if ($null -ne $a.Enabled -and -not (& $isTruthy $a.Enabled)) { continue }
+                $aid = ([string]$a.AccountID).Trim().ToLowerInvariant()
+                if ($aid -eq $shortTarget) {
+                    $matched.Add($a)
+                    $matchedNames.Add([string]$a.AccountID)
+                    [void]$sources.Add("Direct Account")
+                }
+            }
+        }
+
+        # 2. Windows AD Group inheritance check (AccountType = 3) when running as the local Windows identity
+        $currentWin = ""
+        try { $currentWin = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $currentWin = "" }
+        $sameAsCurrentWin = $IsWindowsTrusted -or (-not [string]::IsNullOrWhiteSpace($currentWin) -and $currentWin.ToLowerInvariant() -eq $normTarget)
+
+        if ($sameAsCurrentWin) {
+            $winGroups = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            try {
+                $idObj = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+                foreach ($sid in $idObj.Groups) {
+                    try {
+                        $nt = $sid.Translate([System.Security.Principal.NTAccount]).Value
+                        if ($nt) { [void]$winGroups.Add($nt) }
+                    } catch { }
+                }
+            } catch { }
+
+            if ($winGroups.Count -gt 0) {
+                foreach ($a in $allAccounts) {
+                    if ([int]$a.AccountType -ne 3) { continue }
+                    if ($null -ne $a.Enabled -and -not (& $isTruthy $a.Enabled)) { continue }
+                    $aidRaw = ([string]$a.AccountID).Trim()
+                    if ($winGroups.Contains($aidRaw)) {
+                        $matched.Add($a)
+                        $matchedNames.Add("$aidRaw (AD Group)")
+                        [void]$sources.Add("AD Group")
+                    }
+                }
+            }
+        }
+
+        if ($matched.Count -eq 0) {
+            $result.note = "Account '$displayAcct' was not directly listed in Orion.Accounts (likely inherited via remote AD group membership). Advisory checks set to Unverified."
+            return $result
+        }
+
+        foreach ($m in $matched) {
+            if (& $isTruthy $m.AllowAdmin)            { $result.allowAdmin            = $true }
+            if (& $isTruthy $m.AllowNodeManagement)   { $result.allowNodeManagement   = $true }
+            if (& $isTruthy $m.AllowCustomize)        { $result.allowCustomize        = $true }
+            if (& $isTruthy $m.AllowAlertManagement)  { $result.allowAlertManagement  = $true }
+            if (& $isTruthy $m.AllowReportManagement) { $result.allowReportManagement = $true }
+            if (& $isTruthy $m.AllowUnmanage)         { $result.allowUnmanage         = $true }
+        }
+
+        # Orion Admins inherently hold all management rights
+        if ($result.allowAdmin) {
+            $result.allowNodeManagement   = $true
+            $result.allowCustomize        = $true
+            $result.allowAlertManagement  = $true
+            $result.allowReportManagement = $true
+            $result.allowUnmanage         = $true
+        }
+
+        $result.resolved        = $true
+        $result.source          = ($sources -join " + ")
+        $result.matchedAccounts = @($matchedNames | Select-Object -Unique)
+        $result.note            = "Resolved live from Orion.Accounts via $($result.source)."
+        return $result
+    } catch {
+        $result.note = "Could not inspect Orion.Accounts ($($_.Exception.Message)). Advisory checks set to Unverified."
+        return $result
     }
 }
 
 function Get-SwHubModules {
     $found = [System.Collections.Generic.List[object]]::new()
     if (-not (Test-Path $ModulesRoot)) { return @() }
+
+    $defaultReqs = @{
+        "search-interfaces"     = "ReadOnly"
+        "discover-upinterfaces" = "AllowNodeManagement"
+        "manage-orionviews"     = "AllowAdmin"
+        "remove-interfaces"     = "AllowNodeManagement"
+        "manage-nodes"          = "AllowNodeManagement"
+        "audit-volumes"         = "AllowNodeManagement"
+        "manage-alerts"         = "AllowAlertManagement"
+        "export-hubreports"     = "AllowReportManagement"
+    }
 
     Get-ChildItem -Path $ModulesRoot -Filter "*.ps1" -Recurse -File | ForEach-Object {
         $head      = Get-Content $_.FullName -TotalCount 30
@@ -155,10 +332,20 @@ function Get-SwHubModules {
             $emailMatch   = $head | Select-String '^#HUB_META_EMAIL:\s*(.+)$'
             $updatedMatch = $head | Select-String '^#HUB_META_UPDATED:\s*(.+)$'
             $creditsMatch = $head | Select-String '^#HUB_META_CREDITS:\s*(.+)$'
+            $reqMatch     = $head | Select-String '^#HUB_META_REQUIRES:\s*(.+)$'
 
-            $relPath   = $_.FullName.Substring($HubRoot.Length + 1).Replace('\', '/')
+            $modId   = ($_.BaseName -replace '[^A-Za-z0-9_-]', '-').ToLowerInvariant()
+            $reqPerm = if ($reqMatch) {
+                $reqMatch.Matches.Groups[1].Value.Trim()
+            } elseif ($defaultReqs.ContainsKey($modId)) {
+                $defaultReqs[$modId]
+            } else {
+                "ReadOnly"
+            }
+
+            $relPath = $_.FullName.Substring($HubRoot.Length + 1).Replace('\', '/')
             $found.Add([PSCustomObject]@{
-                id           = ($_.BaseName -replace '[^A-Za-z0-9_-]', '-').ToLowerInvariant()
+                id           = $modId
                 name         = $nameMatch.Matches.Groups[1].Value.Trim()
                 category     = if ($catMatch)     { $catMatch.Matches.Groups[1].Value.Trim() }     else { $_.Directory.Name }
                 version      = if ($verMatch)     { $verMatch.Matches.Groups[1].Value.Trim() }     else { "1.0" }
@@ -169,6 +356,7 @@ function Get-SwHubModules {
                 email        = if ($emailMatch)   { $emailMatch.Matches.Groups[1].Value.Trim() }   else { "" }
                 updated      = if ($updatedMatch) { $updatedMatch.Matches.Groups[1].Value.Trim() } else { "" }
                 credits      = if ($creditsMatch) { $creditsMatch.Matches.Groups[1].Value.Trim() } else { "" }
+                requires     = $reqPerm
                 fileName     = $_.Name
                 relativePath = $relPath
                 lastWrite    = $_.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
@@ -214,11 +402,14 @@ function Invoke-SwHubConnectionTest {
         $webSrv    = Get-SwisData $conn.Swis "SELECT TOP 1 ServerName FROM Orion.Websites"
         $nodeCount = Get-SwisData $conn.Swis "SELECT COUNT(NodeID) AS Cnt FROM Orion.Nodes"
         $ifCount   = Get-SwisData $conn.Swis "SELECT COUNT(InterfaceID) AS Cnt FROM Orion.NPM.Interfaces"
+        $perms     = Get-SwHubAccountPermissions -Swis $conn.Swis -AccountHint $conn.AccountHint -IsWindowsTrusted $conn.IsWindowsTrusted
 
+        $script:Session.Permissions = $perms
         $script:Session.LastStatus  = "Connected"
         $script:Session.LastChecked = (Get-Date).ToString("HH:mm:ss")
 
-        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level SUCCESS -Message "Connected to $($conn.TargetServer) ($($conn.EffectiveMode)) -> Orion Web: $webSrv | Nodes: $nodeCount | Interfaces: $ifCount"
+        $permSummary = if (-not $perms.resolved) { "Unverified" } elseif ($perms.allowAdmin) { "Admin" } else { "Scoped" }
+        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level SUCCESS -Message "Connected to $($conn.TargetServer) ($($conn.EffectiveMode)) as $($perms.accountName) [$permSummary] -> Orion Web: $webSrv | Nodes: $nodeCount | Interfaces: $ifCount"
 
         return @{
             ok             = $true
@@ -229,10 +420,12 @@ function Invoke-SwHubConnectionTest {
             orionWebServer = [string]$webSrv
             nodeCount      = [int]$nodeCount
             interfaceCount = [int]$ifCount
+            permissions    = $perms
             testedAt       = $script:Session.LastChecked
             message        = "Connected to $($conn.TargetServer) via $($conn.EffectiveMode) mode."
         }
     } catch {
+        $script:Session.Permissions = $null
         $script:Session.LastStatus  = "Disconnected"
         $script:Session.LastChecked = (Get-Date).ToString("HH:mm:ss")
         $errMsg = $_.Exception.Message
@@ -599,7 +792,7 @@ function Invoke-ViewsAction {
         PassThru = $true
     }
 
-$serverName = $script:Session.OrionServer
+    $serverName = $script:Session.OrionServer
     $needsSwis  = ($Action -ne 'ListArchives') -and (-not ($Action -eq 'GetViewLayout' -and $Body -and $Body.archiveName))
     if ($needsSwis) {
         $conn = Get-SwHubActiveSwis
@@ -618,7 +811,7 @@ $serverName = $script:Session.OrionServer
         if ($Body.conflictPolicy) { $invokeArgs.ConflictPolicy = [string]$Body.conflictPolicy }
         if ($Body.commit)         { $invokeArgs.Commit         = $true }
     }
-    
+
     $sw  = [System.Diagnostics.Stopwatch]::StartNew()
     $res = & $scriptPath @invokeArgs
     $sw.Stop()
@@ -677,7 +870,6 @@ function Invoke-RequestRouter {
     $method = $req.HttpMethod.ToUpperInvariant()
 
     try {
-        # Static UI routes
         if ($method -eq "GET" -and $path -eq "/") {
             Send-StaticFile -Response $res -FilePath (Join-Path $WebRoot "index.html")
             return
@@ -689,7 +881,6 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Health & Config Snapshot
         if ($method -eq "GET" -and $path -eq "/api/health") {
             Send-JsonResponse -Response $res -Payload @{
                 ok             = $true
@@ -698,6 +889,7 @@ function Invoke-RequestRouter {
                 connectionMode = $script:Session.ConnectionMode
                 hasVaultedCred = (Test-Path $script:HubConfig.CredentialPath)
                 hasSessionCred = ($null -ne $script:Session.Credential)
+                permissions    = $script:Session.Permissions
                 lastStatus     = $script:Session.LastStatus
                 lastChecked    = $script:Session.LastChecked
                 serverTime     = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
@@ -705,35 +897,30 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Test / Switch Orion Connection
         if ($method -eq "POST" -and $path -eq "/api/connection/test") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-SwHubConnectionTest -Body $body)
             return
         }
 
-        # API: Dynamic Module Scanner
         if ($method -eq "GET" -and $path -eq "/api/modules") {
             $mods = @(Get-SwHubModules)
             Send-JsonResponse -Response $res -Payload @{ ok = $true; count = $mods.Count; modules = $mods }
             return
         }
 
-        # API: Interface Discovery - Dry-Run Scan
         if ($method -eq "POST" -and $path -eq "/api/modules/discover-interfaces/scan") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-DiscoverInterfacesScan -Body $body)
             return
         }
 
-        # API: Interface Discovery - Selective Live Commit
         if ($method -eq "POST" -and $path -eq "/api/modules/discover-interfaces/commit") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-DiscoverInterfacesCommit -Body $body)
             return
         }
 
-        # API: Live Node Lookups (Distinct Vendors & MachineTypes for UI dropdowns)
         if ($method -eq "GET" -and $path -eq "/api/lookups/nodes") {
             $conn = Get-SwHubActiveSwis
             $lk   = Get-SwHubNodeLookups -Swis $conn.Swis
@@ -746,14 +933,12 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Dynamic Custom Property Schema (Read-Only)
         if ($method -eq "GET" -and $path -eq "/api/cp/schema") {
             $entity = if ($req.QueryString["entity"]) { $req.QueryString["entity"] } else { "Interfaces" }
             Send-JsonResponse -Response $res -Payload (Invoke-GetCpSchema -Entity $entity)
             return
         }
 
-        # API: Live Custom Property Values (Configured + Distinct Live)
         if ($method -eq "GET" -and $path -eq "/api/cp/values") {
             $entity = if ($req.QueryString["entity"]) { $req.QueryString["entity"] } else { "Interfaces" }
             $field  = $req.QueryString["field"]
@@ -761,21 +946,18 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Monitored Interface Search with Dynamic CP Filters
         if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/query") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-SearchInterfacesQuery -Body $body)
             return
         }
 
-        # API: Polling-Aware Interface Time-Series Metrics for Graphing
         if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/metrics") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-GetInterfaceMetrics -Body $body)
             return
         }
 
-        # API: Orion Views Import / Export Manager
         if ($method -eq "GET" -and $path -eq "/api/modules/views/list") {
             Send-JsonResponse -Response $res -Payload (Invoke-ViewsAction -Action "ListViews")
             return
@@ -826,7 +1008,6 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Log List & Single Log Reader
         if ($method -eq "GET" -and $path -eq "/api/logs") {
             $requestedFile = $req.QueryString["file"]
             if ($requestedFile) {
@@ -846,7 +1027,6 @@ function Invoke-RequestRouter {
             return
         }
 
-        # API: Graceful Local Shutdown
         if ($method -eq "POST" -and $path -eq "/api/shutdown") {
             $script:Session.ShutdownFlag = $true
             Send-JsonResponse -Response $res -Payload @{ ok = $true; message = "Shutting down SW-Hub Web Server. Hasta la vista, baby!" }
@@ -870,7 +1050,7 @@ try {
     $listener.Start()
     Write-Host ""
     Write-Host "=================================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.4 - Views)" -ForegroundColor Yellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.5 - Perms)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray

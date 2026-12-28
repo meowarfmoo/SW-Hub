@@ -1,6 +1,6 @@
 // ============================================================================
 // web/assets/swhub.js
-// "Engage cloaking device." - Frontend controller for SW-Hub (Views Blueprint + 3-Zone Topbar).
+// "You shall not pass (without Orion rights)." - SW-Hub Controller (v0.5).
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -24,10 +24,23 @@ const SwHubApi = {
 const SwHubState = {
   health: null,
   lastConn: null,
+  permissions: null,
   modules: [],
   logs: [],
   lastLogLines: [],
   activeModule: null
+};
+
+const CORE_ENTITY_ORDER = ['Nodes', 'Interfaces', 'Volumes'];
+
+const PERM_LABELS = {
+  ReadOnly:              'Read-Only SWIS Access',
+  AllowAdmin:            'Orion Administrator',
+  AllowNodeManagement:   'Node Management',
+  AllowCustomize:        'Customize Views',
+  AllowAlertManagement:  'Alert Management',
+  AllowReportManagement: 'Report Management',
+  AllowUnmanage:         'Unmanage Objects'
 };
 
 function asArray(val) {
@@ -94,7 +107,7 @@ const SwHubCloak = {
   IP_PREFIXES: ['198.51.100', '203.0.113', '192.0.2'],
 
   ensureToggleButton() {
-    // 1. Split topbar into 3 anchored zones so resizing the server pill never shifts buttons
+    // 1. Split topbar into 3 anchored zones so resizing the server/perms pills never shifts buttons
     const topbar   = document.querySelector('.sw-topbar');
     const rightBox = document.querySelector('.sw-topbar-right');
     const connPill = document.getElementById('conn-pill');
@@ -107,13 +120,25 @@ const SwHubCloak = {
       topbar.insertBefore(centerBox, rightBox);
     }
 
+    const centerBox = document.getElementById('sw-topbar-center');
+    if (centerBox && !document.getElementById('btn-perms-pill')) {
+      const pBtn = document.createElement('button');
+      pBtn.id = 'btn-perms-pill';
+      pBtn.type = 'button';
+      pBtn.className = 'sw-perms-pill perm-unknown';
+      pBtn.title = 'Inspect active Orion account permissions and module access';
+      pBtn.innerHTML = '<span class="perms-dot"></span><span id="perms-pill-label">PERMS...</span>';
+      pBtn.addEventListener('click', () => SwHubUI.openPermsModal());
+      centerBox.appendChild(pBtn);
+    }
+
     // 2. Insert fixed-width Cloak toggle at the start of the right button group
     if (rightBox && !document.getElementById('btn-cloak-toggle')) {
       const btn = document.createElement('button');
       btn.id = 'btn-cloak-toggle';
       btn.type = 'button';
       btn.className = 'sw-btn sw-btn-cloak';
-      btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, descriptions, views, and CPs for screenshots or live demos (Alt+Shift+C)';
+      btn.title = 'Toggle Cloak / Demo Mode to sanitize hostnames, IPs, accounts, descriptions, views, and CPs (Alt+Shift+C)';
       btn.innerHTML = '<span class="cloak-dot"></span><span id="cloak-btn-label">Cloak: OFF</span>';
       btn.addEventListener('click', () => this.toggle());
       rightBox.insertBefore(btn, rightBox.firstChild);
@@ -133,6 +158,14 @@ const SwHubCloak = {
   maskPath(val) {
     if (!this.enabled || !val) return val || '';
     return 'C:\\Demo\\SW-Hub';
+  },
+
+  maskAccount(val) {
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    if (raw.includes('(AD Group)')) return 'DEMO\\Orion-Admins (AD Group)';
+    if (raw.includes('\\')) return 'DEMO\\orion-admin';
+    return 'demo-admin';
   },
 
   maskNode(val) {
@@ -233,6 +266,12 @@ const SwHubCloak = {
       out = out.replace(new RegExp(esc, 'gi'), 'orion-demo.example.local');
     }
 
+    const acct = SwHubState.permissions?.accountName;
+    if (acct && acct !== 'Unknown' && acct.length >= 3) {
+      const esc = acct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(esc, 'gi'), 'DEMO\\orion-admin');
+    }
+
     const nodes = Array.from(this.nodeMap.entries()).sort((a, b) => b[0].length - a[0].length);
     for (const [real, fake] of nodes) {
       if (real.length < 3) continue;
@@ -297,6 +336,9 @@ const SwHubCloak = {
 
     this.syncFilterInputs();
     SwHubUI.renderConnectionUi();
+    SwHubUI.renderPermissionsUi();
+    SwHubUI.renderActiveModulePermBanner();
+    SwHubUI.rerenderPermsModal();
     SwHubUI.rerenderConsole();
     SwHubUI.rerenderLogViewer();
     DiscoverUI.renderTable();
@@ -313,7 +355,7 @@ const SwHubCloak = {
 
     SwHubUI.log(
       this.enabled
-        ? 'Cloak Mode ENABLED: hostnames, IPs, descriptions, views, and CPs are masked; live writes locked.'
+        ? 'Cloak Mode ENABLED: hostnames, IPs, accounts, descriptions, views, and CPs are masked; live writes locked.'
         : 'Cloak Mode DISABLED: real environment values restored.',
       this.enabled ? 'warn' : 'info'
     );
@@ -375,6 +417,247 @@ const SwHubUI = {
     if (viewName === 'logs') this.loadLogs();
   },
 
+  // #region 03-PERMS. ORION USER PERMISSIONS EVALUATION & MODAL
+  evaluateModuleAccess(mod) {
+    const reqRaw = String(mod?.requires || 'ReadOnly').trim();
+    if (!reqRaw || reqRaw.toLowerCase() === 'readonly') {
+      return {
+        state: 'readonly',
+        badge: 'READ-ONLY',
+        cls: 'perm-badge-ro',
+        reqLabel: PERM_LABELS.ReadOnly,
+        detail: 'Read-only module. Accessible to any authenticated Orion user.'
+      };
+    }
+
+    const reqParts = reqRaw.split('|').map(s => s.trim()).filter(Boolean);
+    const reqLabel = reqParts.map(p => PERM_LABELS[p] || p).join(' or ');
+    const perms = SwHubState.permissions;
+
+    if (!perms || !perms.resolved) {
+      return {
+        state: 'unknown',
+        badge: 'PERMS ?',
+        cls: 'perm-badge-unknown',
+        reqLabel,
+        detail: `Requires ${reqLabel}. Orion.Accounts permissions could not be verified automatically.`
+      };
+    }
+
+    if (perms.allowAdmin) {
+      return {
+        state: 'ok',
+        badge: 'ACCESS OK',
+        cls: 'perm-badge-ok',
+        reqLabel,
+        detail: `Granted via Orion Administrator rights (${perms.source}).`
+      };
+    }
+
+    const flagMap = {
+      AllowAdmin:            !!perms.allowAdmin,
+      AllowNodeManagement:   !!perms.allowNodeManagement,
+      AllowCustomize:        !!perms.allowCustomize,
+      AllowAlertManagement:  !!perms.allowAlertManagement,
+      AllowReportManagement: !!perms.allowReportManagement,
+      AllowUnmanage:         !!perms.allowUnmanage
+    };
+
+    const allowed = reqParts.some(p => flagMap[p] === true);
+    if (allowed) {
+      return {
+        state: 'ok',
+        badge: 'ACCESS OK',
+        cls: 'perm-badge-ok',
+        reqLabel,
+        detail: `Granted via ${reqLabel} (${perms.source}).`
+      };
+    }
+
+    return {
+      state: 'denied',
+      badge: 'RESTRICTED',
+      cls: 'perm-badge-denied',
+      reqLabel,
+      detail: `Your Orion account lacks ${reqLabel} (or Admin) rights. Write/commit actions will likely be rejected by Orion.`
+    };
+  },
+
+  renderPermissionsUi() {
+    const btn = document.getElementById('btn-perms-pill');
+    const lbl = document.getElementById('perms-pill-label');
+    if (!btn || !lbl) return;
+
+    const p = SwHubState.permissions;
+    btn.classList.remove('perm-admin', 'perm-limited', 'perm-readonly', 'perm-unknown');
+
+    if (!p) {
+      btn.classList.add('perm-unknown');
+      lbl.textContent = 'PERMS: --';
+      btn.title = 'Click to view active Orion account permissions';
+      return;
+    }
+
+    const dispAcct = SwHubCloak.maskAccount(p.accountName);
+    if (!p.resolved) {
+      btn.classList.add('perm-unknown');
+      lbl.textContent = 'PERMS ?';
+      btn.title = `${dispAcct} - ${p.note || 'Permissions unverified (click for details)'}`;
+    } else if (p.allowAdmin) {
+      btn.classList.add('perm-admin');
+      lbl.textContent = 'ADMIN';
+      btn.title = `${dispAcct} - Orion Administrator (${p.source}). Click for details.`;
+    } else if (p.allowNodeManagement || p.allowCustomize || p.allowAlertManagement || p.allowReportManagement) {
+      btn.classList.add('perm-limited');
+      lbl.textContent = 'SCOPED';
+      btn.title = `${dispAcct} - Scoped Orion rights (${p.source}). Click to inspect module access.`;
+    } else {
+      btn.classList.add('perm-readonly');
+      lbl.textContent = 'READ-ONLY';
+      btn.title = `${dispAcct} - Read-only Orion account (${p.source}). Click to inspect module access.`;
+    }
+  },
+
+  ensurePermsModal() {
+    if (document.getElementById('perms-modal')) return;
+    const modal = document.createElement('div');
+    modal.id = 'perms-modal';
+    modal.className = 'credits-modal-backdrop hidden';
+    modal.innerHTML = `
+      <div class="credits-modal-card perms-modal-card" role="dialog" aria-modal="true" aria-labelledby="perms-modal-title">
+        <div class="credits-modal-header">
+          <div>
+            <div class="credits-modal-kicker" id="perms-modal-kicker">ORION ACCOUNT ACCESS</div>
+            <h3 class="credits-modal-title" id="perms-modal-title">Active Account &amp; Module Permissions</h3>
+          </div>
+          <button type="button" class="credits-close-btn" onclick="SwHubUI.closePermsModal()" title="Close (Esc)">&times;</button>
+        </div>
+        <div class="credits-modal-body" id="perms-modal-body"></div>
+        <div class="credits-modal-footer">
+          <span class="credits-footer-note">Advisory indicators from <code>Orion.Accounts</code> (Orion enforces final security server-side)</span>
+          <button type="button" class="btn-secondary" onclick="SwHubUI.closePermsModal()">Close</button>
+        </div>
+      </div>
+    `;
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) this.closePermsModal();
+    });
+    document.body.appendChild(modal);
+  },
+
+  openPermsModal() {
+    this.ensurePermsModal();
+    this.renderPermsModalBody();
+    document.getElementById('perms-modal').classList.remove('hidden');
+  },
+
+  closePermsModal() {
+    const modal = document.getElementById('perms-modal');
+    if (modal) modal.classList.add('hidden');
+  },
+
+  rerenderPermsModal() {
+    const modal = document.getElementById('perms-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      this.renderPermsModalBody();
+    }
+  },
+
+  renderPermsModalBody() {
+    const body = document.getElementById('perms-modal-body');
+    if (!body) return;
+
+    const p = SwHubState.permissions;
+    const srv = SwHubCloak.maskServer(SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '--');
+    setTextIfExists('perms-modal-kicker', `TARGET ORION: ${srv}`);
+
+    if (!p) {
+      body.innerHTML = '<div class="empty-state">Run <strong>Test SWIS</strong> to inspect permissions for the active Orion connection.</div>';
+      return;
+    }
+
+    const dispAcct = SwHubCloak.maskAccount(p.accountName);
+    const matched  = asArray(p.matchedAccounts).map(a => SwHubCloak.maskAccount(a));
+
+    const flags = [
+      { label: 'Orion Administrator', val: p.allowAdmin },
+      { label: 'Node Management',     val: p.allowNodeManagement },
+      { label: 'Customize Views',     val: p.allowCustomize },
+      { label: 'Alert Management',    val: p.allowAlertManagement },
+      { label: 'Report Management',   val: p.allowReportManagement },
+      { label: 'Unmanage Objects',    val: p.allowUnmanage }
+    ];
+
+    const flagsHtml = flags.map(f => {
+      const pill = !p.resolved
+        ? '<span class="perm-badge perm-badge-unknown">UNVERIFIED</span>'
+        : (f.val ? '<span class="perm-badge perm-badge-ok">GRANTED</span>' : '<span class="perm-badge perm-badge-denied">NO</span>');
+      return `<div class="perms-flag-item"><span>${escHtml(f.label)}</span>${pill}</div>`;
+    }).join('');
+
+    const activeMods = SwHubState.modules.filter(m => !/preview/i.test(m.version || ''));
+    const modRows = activeMods.map(m => {
+      const ev = this.evaluateModuleAccess(m);
+      return `
+        <tr>
+          <td><strong>${escHtml(m.name)}</strong></td>
+          <td>${escHtml(ev.reqLabel)}</td>
+          <td><span class="perm-badge ${ev.cls}">${escHtml(ev.badge)}</span></td>
+        </tr>`;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="credits-grid" style="margin-bottom:12px;">
+        <div class="credits-row"><span class="credits-label">Active Account</span><span class="credits-val mono-cell"><strong>${escHtml(dispAcct)}</strong></span></div>
+        <div class="credits-row"><span class="credits-label">Resolution</span><span class="credits-val">${escHtml(p.source || 'Unverified')}</span></div>
+        <div class="credits-row"><span class="credits-label">Matched Rows</span><span class="credits-val mono-cell">${matched.length ? escHtml(matched.join(', ')) : '<span class="credits-empty">None matched</span>'}</span></div>
+      </div>
+      ${p.note ? `<p class="credits-desc" style="margin-bottom:10px;">${escHtml(SwHubCloak.maskFreeText(p.note))}</p>` : ''}
+      <div class="perms-section-label">Orion Account Flags</div>
+      <div class="perms-checklist">${flagsHtml}</div>
+      <div class="perms-section-label" style="margin-top:14px;">Active SW-Hub Module Access</div>
+      <table class="sw-table perms-mod-table">
+        <thead><tr><th>Module</th><th>Required Right</th><th>Status</th></tr></thead>
+        <tbody>${modRows || '<tr><td colspan="3" class="empty-state">No active modules loaded.</td></tr>'}</tbody>
+      </table>
+    `;
+  },
+
+  renderActiveModulePermBanner() {
+    const viewMod = document.getElementById('view-module');
+    if (!viewMod) return;
+
+    let banner = document.getElementById('mod-perm-banner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'mod-perm-banner';
+      banner.className = 'mod-perm-banner hidden';
+      const header = viewMod.querySelector('.view-header');
+      if (header) header.insertAdjacentElement('afterend', banner);
+    }
+
+    const mod = SwHubState.activeModule;
+    if (!mod || /preview/i.test(mod.version || '')) {
+      banner.classList.add('hidden');
+      return;
+    }
+
+    const ev = this.evaluateModuleAccess(mod);
+    if (ev.state === 'denied') {
+      const dispAcct = SwHubCloak.maskAccount(SwHubState.permissions?.accountName || 'Current user');
+      banner.innerHTML = `
+        <strong>Limited Orion Permissions Detected:</strong>
+        Account <code>${escHtml(dispAcct)}</code> does not appear to have <strong>${escHtml(ev.reqLabel)}</strong> (or Admin) rights.
+        Read-only browsing &amp; Dry-Run previews may still work, but live Commit / Import writes will likely be rejected by Orion.
+        <button type="button" class="btn-row-graph" style="margin-left:8px;" onclick="SwHubUI.openPermsModal()">Inspect Permissions</button>
+      `;
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+  },
+  // #endregion 03-PERMS. ORION USER PERMISSIONS EVALUATION & MODAL
+
   ensureCreditsControls() {
     const verEl = document.getElementById('mod-stage-version');
     if (verEl && !document.getElementById('btn-mod-credits')) {
@@ -427,12 +710,14 @@ const SwHubUI = {
     const authorHtml  = mod.author  ? `<strong>${escHtml(mod.author)}</strong>` : '<span class="credits-empty">Not specified</span>';
     const updatedHtml = mod.updated ? escHtml(mod.updated) : '<span class="credits-empty">Not specified</span>';
     const creditsHtml = mod.credits ? escHtml(mod.credits) : '<span class="credits-empty">No additional credits listed in header.</span>';
+    const ev = this.evaluateModuleAccess(mod);
 
     body.innerHTML = `
       <p class="credits-desc">${escHtml(mod.description || 'No description provided.')}</p>
       <div class="credits-grid">
         <div class="credits-row"><span class="credits-label">Author</span><span class="credits-val">${authorHtml}</span></div>
         <div class="credits-row"><span class="credits-label">Version</span><span class="credits-val mono-cell">v${escHtml(mod.version || '0.0.0')}</span></div>
+        <div class="credits-row"><span class="credits-label">Required Right</span><span class="credits-val">${escHtml(ev.reqLabel)} <span class="perm-badge ${ev.cls}" style="margin-left:6px;">${escHtml(ev.badge)}</span></span></div>
         <div class="credits-row"><span class="credits-label">Last Updated</span><span class="credits-val">${updatedHtml}</span></div>
         <div class="credits-row"><span class="credits-label">Source File</span><span class="credits-val mono-cell">${escHtml(mod.relativePath || mod.fileName || '')}</span></div>
         <div class="credits-row"><span class="credits-label">THWACK</span><span class="credits-val">${formatMetaLink(mod.thwack, 'url')}</span></div>
@@ -446,6 +731,7 @@ const SwHubUI = {
 #HUB_META_CATEGORY: Interfaces
 #HUB_META_VERSION: 1.0.0
 #HUB_META_DESC: Short description of what this module does.
+#HUB_META_REQUIRES: AllowNodeManagement
 #HUB_META_AUTHOR: your-handle
 #HUB_META_THWACK: https://thwack.solarwinds.com/members/your-handle
 #HUB_META_GITHUB: https://github.com/your-user/your-repo
@@ -476,6 +762,7 @@ const SwHubUI = {
     setTextIfExists('mod-stage-file', mod.fileName);
 
     this.ensureCreditsControls();
+    this.renderActiveModulePermBanner();
     ViewsUI.ensureStage();
 
     const isDiscoverIf = (mod.id === 'discover-upinterfaces');
@@ -528,6 +815,7 @@ const SwHubUI = {
   renderConnectionUi() {
     const h = SwHubState.health;
     const c = SwHubState.lastConn;
+    const p = SwHubState.permissions;
 
     if (h) {
       const srv = SwHubCloak.maskServer(c?.rawServer || h.orionServer);
@@ -539,10 +827,13 @@ const SwHubUI = {
       rootEl.textContent = displayRoot;
       rootEl.title = displayRoot;
 
-      const credText = h.hasSessionCred
-        ? 'Session creds active (RAM)'
-        : (h.hasVaultedCred ? 'DPAPI vault ready' : 'No vaulted creds found');
-      document.getElementById('kpi-cred-status').textContent = credText;
+      const credBase = h.hasSessionCred
+        ? 'Session creds (RAM)'
+        : (h.hasVaultedCred ? 'DPAPI vault' : 'Windows / Trusted');
+      const acctPart = (p && p.accountName && p.accountName !== 'Unknown')
+        ? ` • ${SwHubCloak.maskAccount(p.accountName)}`
+        : '';
+      document.getElementById('kpi-cred-status').textContent = `${credBase}${acctPart}`;
     }
 
     if (c && c.ok) {
@@ -562,7 +853,9 @@ const SwHubUI = {
     const data = await SwHubApi.getJson('/api/health');
     if (!data.ok) return;
     SwHubState.health = data;
+    if (data.permissions) SwHubState.permissions = data.permissions;
     this.renderConnectionUi();
+    this.renderPermissionsUi();
   },
 
   async testConnection(overrides = null) {
@@ -575,8 +868,15 @@ const SwHubUI = {
       SwHubState.lastConn = res;
       if (res.ok) {
         dot.className = 'status-dot dot-up';
+        SwHubState.permissions = res.permissions || null;
         this.renderConnectionUi();
-        this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
+        this.renderPermissionsUi();
+        this.renderModulesUi();
+        this.renderActiveModulePermBanner();
+
+        const p = SwHubState.permissions;
+        const pTag = !p || !p.resolved ? 'Unverified' : (p.allowAdmin ? 'Admin' : 'Scoped');
+        this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) as ${p?.accountName || 'user'} [${pTag}] - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
 
         if (overrides && overrides.server) {
           IfSearchUI.schemaLoaded = false;
@@ -586,6 +886,8 @@ const SwHubUI = {
         }
       } else {
         dot.className = 'status-dot dot-down';
+        SwHubState.permissions = null;
+        this.renderPermissionsUi();
         document.getElementById('kpi-web-server').textContent = `Failed @ ${res.testedAt}`;
         this.log(`SWIS Connection Failed: ${res.error}`, 'err');
       }
@@ -643,17 +945,26 @@ const SwHubUI = {
   },
   // #endregion 03A. HEALTH & CONNECTION
 
-  // #region 03B. MODULES & LOGS
+  // #region 03B. MODULES, CLEAN SIDEBAR NAV & LOGS
   async loadModules() {
     const data = await SwHubApi.getJson('/api/modules');
     if (!data.ok) return;
 
     SwHubState.modules = asArray(data.modules);
-    document.getElementById('sidebar-mod-count').textContent = SwHubState.modules.length;
-    document.getElementById('kpi-modules').textContent = SwHubState.modules.length;
+    this.renderModulesUi();
+    this.log(`Scanned modules/: ${SwHubState.modules.length} module(s) registered.`, 'ok');
+  },
 
+  renderModulesUi() {
     const sidebarEl = document.getElementById('sidebar-modules');
-    const gridEl = document.getElementById('module-card-grid');
+    const gridEl    = document.getElementById('module-card-grid');
+    if (!sidebarEl || !gridEl) return;
+
+    const activeMods  = SwHubState.modules.filter(m => !/preview/i.test(m.version || ''));
+    const previewMods = SwHubState.modules.filter(m => /preview/i.test(m.version || ''));
+
+    document.getElementById('sidebar-mod-count').textContent = activeMods.length;
+    document.getElementById('kpi-modules').textContent = activeMods.length;
 
     if (SwHubState.modules.length === 0) {
       sidebarEl.innerHTML = '<div class="sidebar-empty">No modules found.</div>';
@@ -661,38 +972,95 @@ const SwHubUI = {
       return;
     }
 
-    const grouped = {};
-    SwHubState.modules.forEach(m => {
-      grouped[m.category] = grouped[m.category] || [];
-      grouped[m.category].push(m);
+    const currentModId = SwHubState.activeModule?.id || '';
+    const renderSidebarBtn = (m, isPreview) => {
+      const ev = this.evaluateModuleAccess(m);
+      const activeCls = (m.id === currentModId) ? ' active' : '';
+      const permIcon = (!isPreview && ev.state === 'denied')
+        ? `<span class="nav-perm-lock" title="${escHtml(ev.detail)}">NO ACCESS</span>`
+        : '';
+      const badgeHtml = isPreview
+        ? `<span class="nav-badge nav-badge-preview">${escHtml(m.category)}</span>`
+        : `<span class="nav-badge">v${escHtml(m.version)}</span>`;
+
+      return `
+        <button class="nav-item${activeCls}" data-module-id="${escHtml(m.id)}" onclick="SwHubUI.openModule('${escHtml(m.id)}')" title="${escHtml(ev.detail)}">
+          <span class="nav-label">${escHtml(m.name)}</span>
+          <span class="nav-item-right">${permIcon}${badgeHtml}</span>
+        </button>`;
+    };
+
+    // Group active modules into Core Entities (Nodes -> Interfaces -> Volumes) + Utility/Other categories
+    const activeGrouped = {};
+    activeMods.forEach(m => {
+      activeGrouped[m.category] = activeGrouped[m.category] || [];
+      activeGrouped[m.category].push(m);
     });
 
-    sidebarEl.innerHTML = Object.keys(grouped).sort().map(cat => {
-      const buttons = grouped[cat].map(m => {
-        const isPreview = /preview/i.test(m.version || '');
-        const badgeHtml = isPreview
-          ? '<span class="nav-badge nav-badge-preview">SOON</span>'
-          : `<span class="nav-badge">v${escHtml(m.version)}</span>`;
-        return `
-          <button class="nav-item" data-module-id="${escHtml(m.id)}" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
-            <span class="nav-label">${escHtml(m.name)}</span>
-            ${badgeHtml}
-          </button>`;
-      }).join('');
-      return `<div class="sidebar-cat-label">${escHtml(cat)}</div>${buttons}`;
-    }).join('');
+    const coreCats  = CORE_ENTITY_ORDER.filter(c => activeGrouped[c]?.length);
+    const otherCats = Object.keys(activeGrouped)
+      .filter(c => !CORE_ENTITY_ORDER.includes(c))
+      .sort();
 
-    gridEl.innerHTML = SwHubState.modules.map(m => {
-      const isPreview = /preview/i.test(m.version || '');
-      const cardTag = isPreview
+    let sidebarHtml = '';
+    coreCats.forEach(cat => {
+      sidebarHtml += `<div class="sidebar-cat-label">${escHtml(cat)}</div>`;
+      sidebarHtml += activeGrouped[cat].map(m => renderSidebarBtn(m, false)).join('');
+    });
+
+    if (coreCats.length > 0 && otherCats.length > 0) {
+      sidebarHtml += '<div class="sidebar-divider"></div>';
+    }
+
+    otherCats.forEach(cat => {
+      sidebarHtml += `<div class="sidebar-cat-label">${escHtml(cat)}</div>`;
+      sidebarHtml += activeGrouped[cat].map(m => renderSidebarBtn(m, false)).join('');
+    });
+
+    // Collapsed-by-default Coming Soon drawer for v0.1.0-preview placeholders
+    if (previewMods.length > 0) {
+      const openAttr = previewMods.some(m => m.id === currentModId) ? ' open' : '';
+      const orderedPreviews = previewMods.slice().sort((a, b) => {
+        const ai = CORE_ENTITY_ORDER.indexOf(a.category);
+        const bi = CORE_ENTITY_ORDER.indexOf(b.category);
+        if (ai !== -1 || bi !== -1) {
+          if (ai === -1) return 1;
+          if (bi === -1) return -1;
+          if (ai !== bi) return ai - bi;
+        }
+        return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+      });
+
+      sidebarHtml += `
+        <details class="sidebar-roadmap-drawer"${openAttr}>
+          <summary class="sidebar-roadmap-summary">
+            <span>Coming Soon</span>
+            <span class="nav-badge nav-badge-preview">${previewMods.length}</span>
+          </summary>
+          <div class="sidebar-roadmap-list">
+            ${orderedPreviews.map(m => renderSidebarBtn(m, true)).join('')}
+          </div>
+        </details>`;
+    }
+
+    sidebarEl.innerHTML = sidebarHtml;
+
+    // Overview cards: active modules first, preview placeholders tucked cleanly underneath
+    const renderCard = (m, isPreview) => {
+      const ev = this.evaluateModuleAccess(m);
+      const verTag = isPreview
         ? '<span class="sw-tag sw-tag-neutral">COMING SOON</span>'
         : `<span class="sw-tag sw-tag-blue">v${escHtml(m.version)}</span>`;
+      const permTag = isPreview
+        ? ''
+        : `<span class="perm-badge ${ev.cls}" title="${escHtml(ev.detail)}">${escHtml(ev.badge)}</span>`;
       const authorMeta = m.author ? `<span class="module-card-author">by ${escHtml(m.author)}</span>` : '';
+
       return `
-        <div class="module-card" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
+        <div class="module-card ${isPreview ? 'module-card-preview' : ''}" onclick="SwHubUI.openModule('${escHtml(m.id)}')">
           <div class="module-card-top">
             <span class="module-card-title">${escHtml(m.name)}</span>
-            ${cardTag}
+            <span class="module-card-tags">${permTag}${verTag}</span>
           </div>
           <div class="module-card-desc">${escHtml(m.description || 'No description provided.')}</div>
           <div class="module-card-meta">
@@ -700,9 +1068,31 @@ const SwHubUI = {
             <span>${escHtml(m.fileName)}</span>
           </div>
         </div>`;
-    }).join('');
+    };
 
-    this.log(`Scanned modules/: ${SwHubState.modules.length} module(s) registered.`, 'ok');
+    const orderedActive = activeMods.slice().sort((a, b) => {
+      const ai = CORE_ENTITY_ORDER.indexOf(a.category);
+      const bi = CORE_ENTITY_ORDER.indexOf(b.category);
+      if (ai !== -1 || bi !== -1) {
+        if (ai === -1) return 1;
+        if (bi === -1) return -1;
+        if (ai !== bi) return ai - bi;
+      }
+      return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+    });
+
+    let gridHtml = orderedActive.map(m => renderCard(m, false)).join('');
+    if (previewMods.length > 0) {
+      gridHtml += `
+        <details class="overview-roadmap-drawer">
+          <summary>Coming Soon / Roadmap Preview Modules (${previewMods.length})</summary>
+          <div class="module-grid" style="margin-top:10px;">
+            ${previewMods.map(m => renderCard(m, true)).join('')}
+          </div>
+        </details>`;
+    }
+
+    gridEl.innerHTML = gridHtml;
   },
 
   async loadNodeLookups() {
@@ -770,7 +1160,7 @@ const SwHubUI = {
     SwHubState.lastLogLines = asArray(data.lines);
     this.rerenderLogViewer();
   },
-  // #endregion 03B. MODULES & LOGS
+  // #endregion 03B. MODULES, CLEAN SIDEBAR NAV & LOGS
 
   async refreshAll() {
     await this.loadHealth();
@@ -1041,7 +1431,7 @@ const DiscoverUI = {
     const btn = document.getElementById('btn-disc-commit');
     if (SwHubCloak.enabled) {
       btn.disabled = true;
-      btn.textContent = `Commit Locked (Cloak Mode)`;
+      btn.textContent = 'Commit Locked (Cloak Mode)';
     } else {
       btn.disabled = (count === 0);
       btn.textContent = `Commit Selected (${count})`;
@@ -1707,7 +2097,7 @@ const IfSearchUI = {
 
       const tfStr    = this.graphMinutes >= 1440 ? `${this.graphMinutes / 1440}d` : `${this.graphMinutes / 60}h`;
       const skipNote = skipped > 0 ? ` • ${skipped} flatlined hidden` : '';
-      setTextIfExists('ifs-grid-title', `Graph Grid — ${metricDef.label} (${items.length} shown)`);
+      setTextIfExists('ifs-grid-title', `Graph Grid - ${metricDef.label} (${items.length} shown)`);
       setTextIfExists('ifs-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}${skipNote}`);
 
       if (items.length === 0) {
@@ -1910,7 +2300,7 @@ const IfSearchUI = {
             <td colspan="${totalColSpan}">
               <div class="ifs-inline-chart-box">
                 <div class="ifs-graph-card-head">
-                  <strong>${escHtml(dispNode)} &mdash; ${escHtml(dispCap)}</strong>
+                  <strong>${escHtml(dispNode)} - ${escHtml(dispCap)}</strong>
                   <button type="button" class="btn-row-graph" onclick="IfSearchUI.toggleInlineGraph(${id})">&times; Close</button>
                 </div>
                 <div id="ifs-inline-chart-${id}"></div>
@@ -2591,7 +2981,6 @@ const ViewsUI = {
     }
     badges.innerHTML = badgeParts.join('');
 
-    // Build proportional CSS grid columns from Orion's Column1Width..Column6Width
     const colCount = Math.max(1, Number(d.Columns) || 1);
     const rawWidths = asArray(d.ColumnWidths).slice(0, colCount).map(w => Number(w) || 0);
     const hasCustomWidths = rawWidths.some(w => w > 0);
@@ -2601,14 +2990,12 @@ const ViewsUI = {
       return `minmax(180px, ${weight}fr)`;
     }).join(' ');
 
-    // Bucket resources by column
     const byCol = Array.from({ length: colCount }, () => []);
     resList.forEach(r => {
       const idx = Math.max(0, Math.min(colCount - 1, (Number(r.ViewColumn) || 1) - 1));
       byCol[idx].push(r);
     });
 
-    // Optional left ViewGroup tab rail when the view belongs to a multi-tab ViewGroup
     const tabs = asArray(d.GroupTabs);
     let tabRailHtml = '';
     if (tabs.length > 1) {
@@ -2666,7 +3053,6 @@ const ViewsUI = {
       </div>
     `;
 
-    // Wire clickable sibling ViewGroup tabs to jump straight to that tab's wireframe
     if (tabs.length > 1) {
       body.querySelectorAll('.vl-group-tab').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2758,6 +3144,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       SwHubUI.closeCreditsModal();
+      SwHubUI.closePermsModal();
       ViewsUI.closeLayoutModal();
     }
     if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'c') {

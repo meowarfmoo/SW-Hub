@@ -13,7 +13,8 @@ Stores configuration templates (tracked in Git) and local machine overrides (git
 | Key | Example | Notes |
 | :--- | :--- | :--- |
 | `ConnectionMode` | `"Auto"` | `"Auto"`, `"Local"`, or `"Remote"`. |
-| `OrionServer` | `"oriondev"` | Default target Orion hostname or FQDN. |
+| `OrionServer` | `"ORION-DEV-01"` | Default target Orion hostname or FQDN. |
+| `SavedServers` | `["ORION-DEV-01", "ORION-PROD-01"]` | Optional list of Orion servers shown in the Web Console top-bar quick-switch dropdown. |
 | `CredentialPath` | `"C:\\ProgramData\\SwHub\\orion_cred.xml"` | Windows DPAPI-encrypted credential file (tied to the Windows user + machine that created it). |
 | `LogRetentionDays` | `30` | Target retention window for daily logs in `logs\`. |
 

@@ -24,10 +24,11 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
 
 ## Key Shell Features
 
-* **3-Zone Anchored Top Bar:** Brand on the left, live SWIS server pill + Permissions pill centered independently, and fixed-width **Cloak** + action buttons on the right so resizing the server label never shifts a button under your cursor.
+* **3-Zone Anchored Top Bar & Quick Server Switch:** Brand on the left, live SWIS server pill + optional `SavedServers` quick-switch dropdown + Permissions pill centered independently, and fixed-width **Cloak** + action buttons on the right so resizing the server label never shifts a button under your cursor.
 * **Orion User Permissions Indicators:** Live `Orion.Accounts` lookup (supporting direct accounts and Windows AD group inheritance) renders a top-bar role pill (`ADMIN`, `SCOPED`, `READ-ONLY`, `PERMS ?`), per-module access badges, and an advisory Permissions inspection modal.
 * **Clean Sidebar Navigation:** Pins core entity categories (`Nodes` -> `Interfaces` -> `Volumes`) above a subtle divider before utility categories (`Views`), and tucks `v0.1.0-preview` placeholders into a collapsed **Coming Soon** drawer.
-* **Cloak / Demo Mode (`Alt+Shift+C`):** Deterministically masks server/web engine names, local paths, account/AD group names, node captions, IPv4 addresses (RFC 5737), interface descriptions, volume captions/paths, view/group titles, CP values, and console/log output without re-querying Orion, while locking live Commits, Removals, and Imports.
+* **Explorer QoL (Interfaces & Volumes):** Clickable row selection (`Shift+Click` range select), quick-click Status & Audit pills, saved search presets (`localStorage` + JSON export/import via `SwHubPresets`), client-side **Export CSV** (`SwHubExport`, respecting Cloak Mode), and one-click **PNG** download on every inline and Grid chart.
+* **Cloak / Demo Mode (`Alt+Shift+C`):** Deterministically masks server/web engine names (`orion-demo-01.example.local`, etc.), local paths, account/AD group names, node captions, IPv4 addresses (RFC 5737), interface descriptions, volume captions/paths, view/group titles, CP values, and console/log output without re-querying Orion, while locking live Commits, Removals, and Imports.
 * **Info / Credits Modal:** Auto-injected into every module header from `#HUB_META_*` script tags with clickable THWACK/GitHub/email links and a copy-paste contributor template.
 
 ---
@@ -38,12 +39,12 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
 |---|---|
 | `Start-SwHubWeb.ps1` | Local `.NET HttpListener` server, RAM-only session state, `#HUB_META_*` scanner (top 30 lines), `Orion.Accounts` permissions inspector, static/ZIP file serving, and JSON API router. |
 | `index.html` | Single-page console shell: top nav bar, dynamic sidebar, Overview KPIs, module stages, Log Viewer, and Connection modal. |
-| `assets/swhub.css` | SolarWinds UI palette, 3-zone topbar grid, permissions badges, responsive tables, capacity bars, CP filter chips, Cloak Mode, charts, Views tabs, and Wireframe Blueprint modal styles. |
-| `assets/swhub-charts.js` | Zero-dependency vanilla SVG chart engine with `StatCollection` polling-cycle normalization, hover crosshairs, byte/bit/pct formatters, and Combined Total rollup. |
-| `assets/swhub-core.js` | `SwHubApi`, `SwHubState`, `SwHubCloak` engine, `SwHubUI` shell, Permissions modal, Info/Credits modal, clean sidebar renderer, logs, and bootstrap. |
+| `assets/swhub.css` | SolarWinds UI palette, 3-zone topbar grid, permissions badges, quick-server/preset bars, responsive tables, capacity bars, CP filter chips, Cloak Mode, charts, Views tabs, and Wireframe Blueprint modal styles. |
+| `assets/swhub-charts.js` | Zero-dependency vanilla SVG chart engine with `StatCollection` polling-cycle normalization, hover crosshairs, byte/bit/pct formatters, Combined Total rollup, and client-side PNG export. |
+| `assets/swhub-core.js` | `SwHubApi`, `SwHubState`, `SwHubPresets`, `SwHubExport`, `SwHubCloak` engine, `SwHubUI` shell, Quick Server Switcher, Permissions modal, Info/Credits modal, clean sidebar renderer, logs, and bootstrap. |
 | `assets/swhub-discover.js` | `DiscoverUI` controller for Up/Up Interface Discovery Dry-Run and selective commit. |
-| `assets/swhub-interfaces.js` | `IfSearchUI` controller for Interface Explorer, live telemetry, Interface CP filters, polling-aware charts, and **Send to Discovery** handoff. |
-| `assets/swhub-volumes.js` | `VolumeUI` controller for Volume Explorer & Audit, capacity bars, audit presets, Volume CP filters, `Orion.VolumeUsageHistory` charts, and Dry-Run cleanup. |
+| `assets/swhub-interfaces.js` | `IfSearchUI` controller for Interface Explorer, live telemetry, Quick Status pills, Saved Presets, Interface CP filters, polling-aware charts, CSV export, and **Send to Discovery** handoff. |
+| `assets/swhub-volumes.js` | `VolumeUI` controller for Volume Explorer & Audit, capacity bars, audit presets, Saved Presets, Volume CP filters, `Orion.VolumeUsageHistory` charts, CSV export, and Dry-Run cleanup. |
 | `assets/swhub-views.js` | `ViewsUI` controller for Orion Views Export, Dry-Run Import, and interactive Wireframe Layout Blueprint modal. |
 
 ---
@@ -51,7 +52,7 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
 ## Active API Endpoints
 
 ### Core, Permissions & Lookups
-* `GET /api/health` - Returns active server, connection mode, credential vault status, and cached permissions.
+* `GET /api/health` - Returns active server, `savedServers`, connection mode, credential vault status, and cached permissions.
 * `POST /api/connection/test` - Tests or switches the active SWIS server/mode in RAM and returns live Node/Interface counts plus `Orion.Accounts` permissions.
 * `GET /api/modules` - Dynamically scans `modules/` for `#HUB_META_*` scripts (including permissions and attribution headers).
 * `GET /api/lookups/nodes` - Returns live distinct `Vendor` and `MachineType` values for filter dropdowns.
@@ -89,6 +90,12 @@ Press `Ctrl+C` in the terminal or click **Stop** in the top-right bar of the con
   <summary><strong>Overview Dashboard &amp; Live Health</strong></summary>
   <br />
   <img src="../docs/images/overview-hub.png" alt="SW-Hub Overview Dashboard" width="100%" />
+</details>
+
+<details>
+  <summary><strong>Volume Explorer &amp; Audit (Capacity Bars &amp; Audit Presets)</strong></summary>
+  <br />
+  <img src="../docs/images/volume-explorer.png" alt="Volume Explorer and Audit Dashboard" width="100%" />
 </details>
 
 <details>

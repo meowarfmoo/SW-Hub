@@ -16,11 +16,18 @@ Built from the pre-MVP side of a "Breaker of Things" brain, SW-Hub bridges the g
 <details open>
   <summary><strong>Click to expand: Interface Explorer, Live Telemetry &amp; Polling-Aware Graphs</strong></summary>
   <br />
-  <p><strong>Interface Explorer:</strong> Live Rx/Tx telemetry, collapsible Interface Custom Property filters, Hide Idle toggle, and one-click <strong>Send to Discovery</strong> node handoff.</p>
+  <p><strong>Interface Explorer:</strong> Live Rx/Tx telemetry, Quick Status pills, Saved Presets, collapsible Interface Custom Property filters, clickable row selection, CSV export, Hide Idle toggle, and one-click <strong>Send to Discovery</strong> node handoff.</p>
   <img src="docs/images/interface-explorer-cp.png" alt="Interface Explorer with Live Telemetry and Custom Properties" width="100%" />
   <br /><br />
-  <p><strong>Polling-Aware Graphs:</strong> Zero-dependency SVG charts aligned to each interface's live <code>StatCollection</code> cadence, with inline row expand, Combined Total bandwidth rollup, and multi-interface Graph Grid.</p>
+  <p><strong>Polling-Aware Graphs:</strong> Zero-dependency SVG charts aligned to each interface's live <code>StatCollection</code> cadence, with inline row expand, Combined Total bandwidth rollup, multi-interface Graph Grid, and one-click PNG export.</p>
   <img src="docs/images/interface-graphs.png" alt="Polling-Aware Interface Bandwidth Graphs and Combined Total" width="100%" />
+</details>
+
+<details open>
+  <summary><strong>Click to expand: Volume Explorer &amp; Audit (Capacity Bars, Audit Presets &amp; Dry-Run Cleanup)</strong></summary>
+  <br />
+  <p><strong>Volume Explorer &amp; Audit:</strong> Fills the classic Orion Manage Nodes blind spot for <code>Orion.Volumes</code> with inline capacity bars, stale/orphaned mount audit pills, Volume Custom Property filters, Saved Presets, <code>Orion.VolumeUsageHistory</code> charts, CSV/PNG exports, and Dry-Run removal previews.</p>
+  <img src="docs/images/volume-explorer.png" alt="Volume Explorer and Audit Dashboard" width="100%" />
 </details>
 
 <details open>
@@ -66,8 +73,8 @@ Built from the pre-MVP side of a "Breaker of Things" brain, SW-Hub bridges the g
 ## Section Documentation (Quick Cheat Sheets)
 
 * **[`core/README.md`](core/README.md)** - Shared `SwHub.Core.psm1` engine, auth modes, SWQL Boolean/range filter parser, and live CP readers.
-* **[`config/README.md`](config/README.md)** - `settings.json` keys, DPAPI vault details, and per-machine setup.
-* **[`web/README.md`](web/README.md)** - Launching/stopping the Web Console, 3-zone top bar, Permissions modal, Cloak Mode, modular file map, and active JSON API routes.
+* **[`config/README.md`](config/README.md)** - `settings.json` keys (`SavedServers`, `ConnectionMode`, etc.), DPAPI vault details, and per-machine setup.
+* **[`web/README.md`](web/README.md)** - Launching/stopping the Web Console, 3-zone top bar, Permissions modal, Cloak Mode, Explorer QoL, modular file map, and active JSON API routes.
 * **[`modules/README.md`](modules/README.md)** - Plugin auto-registration contract (`#HUB_META_*` + attribution) and coding standards.
 * **[`modules/Interfaces/README.md`](modules/Interfaces/README.md)** - Interface Discovery and Interface Explorer & Graphs reference.
 * **[`modules/Volumes/README.md`](modules/Volumes/README.md)** - Volume Explorer & Audit, stale/orphaned mount presets, capacity telemetry, and Dry-Run cleanup reference.
@@ -128,21 +135,21 @@ C:\Dev\SW-Hub\
 
 ## What Works Today vs. The Roadmap
 
-### Completed (M1 - v0.6.0)
-* [x] **Core Hub, 3-Zone Top Bar, Plugin Scanner & Attribution:** Auto-discovers modules via `#HUB_META_*` headers (with built-in **Info / Credits** modal), centered server/permissions pills so buttons never shift, live SWIS health checks, and color-coded log viewer.
+### Completed (M1 - v0.6.1)
+* [x] **Core Hub, 3-Zone Top Bar, Plugin Scanner & Attribution:** Auto-discovers modules via `#HUB_META_*` headers (with built-in **Info / Credits** modal), centered server/permissions pills + `SavedServers` quick-switch dropdown, live SWIS health checks, and color-coded log viewer.
 * [x] **Orion User Permissions Indicators & Clean Sidebar:** Reads active rights from `Orion.Accounts` (including Windows AD group inheritance), displays top-bar role & per-module access badges, pins core entity groups (`Nodes` / `Interfaces` / `Volumes`), and tucks `v0.1.0-preview` placeholders into a collapsed **Coming Soon** drawer.
-* [x] **Cloak / Demo Mode (`Alt+Shift+C`):** Instant deterministic sanitization across KPIs, accounts, tables, graphs, view wireframes, console drawer, and logs, with live write-action locking for demos and screenshots.
+* [x] **Cloak / Demo Mode (`Alt+Shift+C`):** Instant deterministic sanitization across KPIs, multi-server lists, accounts, tables, graphs, view wireframes, CSV/PNG exports, console drawer, and logs, with live write-action locking.
 * [x] **Modular Frontend JS Architecture:** Focused domain controllers (`swhub-core.js`, `swhub-discover.js`, `swhub-interfaces.js`, `swhub-volumes.js`, `swhub-views.js`, and `swhub-charts.js`).
 * [x] **Up/Up Interface Discovery (`Discover-UpInterfaces.ps1` v1.2.1):** Dry-Run SNMP discovery for Up nodes, filters out virtual noise and blank descriptions, `Shift+Click` selective commit.
-* [x] **Interface Explorer & Graphs (`Search-Interfaces.ps1` v1.2.0):** Live Rx/Tx/Util/Error/Discard telemetry columns, collapsible live Interface CP filters, polling-cycle-aware (`StatCollection`) vanilla SVG graphing (inline + Graph Grid + Combined Total), Hide Idle / Flatlined toggles, and one-click **Send to Discovery** node handoff.
-* [x] **Volume Explorer & Audit (`Search-Volumes.ps1` v1.0.0):** Live capacity bars, stale/orphaned mount audit presets, collapsible Volume CP filters, polling-aware `Orion.VolumeUsageHistory` SVG charts, and Dry-Run-first volume cleanup.
+* [x] **Interface Explorer & Graphs (`Search-Interfaces.ps1` v1.2.0):** Live Rx/Tx/Util/Error/Discard telemetry columns, Quick Status pills, Saved Presets, collapsible live Interface CP filters, polling-cycle-aware (`StatCollection`) SVG graphing (with PNG export + Combined Total), Hide Idle / Flatlined toggles, CSV export, clickable row selection, and **Send to Discovery** handoff.
+* [x] **Volume Explorer & Audit (`Search-Volumes.ps1` v1.0.0):** Live capacity bars, stale/orphaned mount audit presets, Saved Presets, collapsible Volume CP filters, polling-aware `Orion.VolumeUsageHistory` SVG charts (with PNG export), CSV export, clickable row selection, and Dry-Run-first volume cleanup.
 * [x] **Orion Views Import / Export (`Manage-OrionViews.ps1` v1.1.0):** Port of Marc Netterfield's (`mesverrum`) ViewExporter/ViewImporter with live browsing, bulk `.zip` export, ZIP upload/download, Dry-Run archive comparison, conflict policies, and interactive **View Wireframe Blueprint** previews (live & offline).
 * [x] **Roadmap Preview Modules:** 4 `v0.1.0-preview` placeholders tucked cleanly inside the collapsed **Coming Soon** drawer.
 
 ### Queued Next (Priority Order)
-* [ ] **Explorer QoL (Phase 2):** Saved search presets (`localStorage` + JSON export/import), quick-click pill filtering, client-side CSV / PNG / stitched Grid PNG graph exports, and clickable row selection.
-* [ ] **Discovery Scale & Multi-Server Polish:** One-click Dev/Prod 2-server toggle in the centered top bar, Vendor -> MachineType cascading, pre-scan node count preview, user-defined batching, live progress log, and `-IncludeNoDescription` Alt Run toggle.
-* [ ] **Node Explorer, Shared CP Writes & Cleanup:** Node Explorer & bulk operations, inline/bulk CP editing across Volumes/Interfaces/Nodes with Dry-Run diff previews, regex CP auto-assignment (`config/cp-rules.json`), metric-driven interface cleanup (`Remove-Interfaces.ps1`), persistent telemetry KPIs, and SMTP exports.
+* [ ] **Per-Server Credentials, Certificate Auth & Stitched Grid PNG Export:** Store per-server DPAPI credentials + auth method (`Credential`, `Trusted`, `Certificate`) cleanly for multi-server switching, and add a one-click stitched/bulk PNG export for Graph Grid charts.
+* [ ] **Shared Inline & Bulk Custom Property Editing (Volumes + Interfaces):** Add a shared CP Write Layer (`Set-SwHubCustomProperties` in `core\SwHub.Core.psm1`) with staged inline cell + bulk edits, Dry-Run `Before -> After` diff previews, and Cloak Mode write locks.
+* [ ] **Discovery Scale, Node Explorer & Cleanup:** Vendor -> MachineType cascading, pre-scan node count preview, user-defined batching, live progress log, `-IncludeNoDescription` Alt Run toggle, Node Explorer & bulk operations, regex CP auto-assignment (`config/cp-rules.json`), metric-driven interface cleanup (`Remove-Interfaces.ps1`), JSONL telemetry KPIs, and SMTP exports.
 
 ---
 

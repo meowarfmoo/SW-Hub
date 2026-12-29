@@ -1,6 +1,10 @@
 {
   "ConnectionMode": "Auto",
   "OrionServer": "YOUR_ORION_SERVER_FQDN",
+    "SavedServers": [
+    "ORION-DEV-01",
+    "ORION-PROD-01"
+  ],
   "CredentialPath": "C:\\ProgramData\\SwHub\\orion_cred.xml",
   "LogRetentionDays": 30
 }

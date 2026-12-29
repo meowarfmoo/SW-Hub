@@ -2,7 +2,7 @@
 // web/assets/swhub-charts.js
 // "Enhance. Stop. Move in. Pull out." - Zero-dependency SVG Chart Engine.
 // Handles polling-cycle (StatCollection) normalization, hover tooltips,
-// series toggles, and combined multi-interface traffic aggregation.
+// series toggles, combined bandwidth rollup, and client-side PNG export.
 // ============================================================================
 
 // #region 01. METRIC DEFINITIONS & FORMATTERS
@@ -261,7 +261,89 @@ window.SwHubCharts = (() => {
   }
   // #endregion 02. POLLING-AWARE NORMALIZATION & BUCKETING
 
-  // #region 03. SVG RENDERER & INTERACTIVE TOOLTIP
+  // #region 03. PNG EXPORT HELPER (ZERO DEPENDENCIES)
+  function exportChartPng(wrapEl, titleText, metaText, statsText, metricDef, hiddenKeys) {
+    const svgEl = wrapEl.querySelector('svg.swhub-svg');
+    if (!svgEl) return;
+
+    const vb = (svgEl.getAttribute('viewBox') || '0 0 680 230').split(/\s+/).map(Number);
+    const svgW = vb[2] || 680;
+    const svgH = vb[3] || 230;
+
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(svgW));
+    clone.setAttribute('height', String(svgH));
+    clone.querySelectorAll('.swhub-crosshair, .swhub-hit').forEach(n => n.remove());
+
+    const xml = new XMLSerializer().serializeToString(clone);
+    const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+
+    const img = new Image();
+    img.onload = () => {
+      const scale   = 2;
+      const headerH = 54;
+      const padX    = 14;
+      const outW    = svgW + padX * 2;
+      const outH    = svgH + headerH + 10;
+
+      const canvas = document.createElement('canvas');
+      canvas.width  = outW * scale;
+      canvas.height = outH * scale;
+      const ctx = canvas.getContext('2d');
+      ctx.scale(scale, scale);
+
+      // Crisp white card background
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.fillStyle = '#f99d1c';
+      ctx.fillRect(0, 0, outW, 3);
+
+      // Title + summary stats
+      ctx.fillStyle = '#222931';
+      ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+      ctx.fillText(titleText || metricDef.label, padX, 22, outW - padX * 2);
+
+      ctx.fillStyle = '#5f6c7b';
+      ctx.font = '11px Consolas, "Courier New", monospace';
+      const subLine = [metaText, statsText].filter(Boolean).join('  |  ');
+      ctx.fillText(subLine, padX, 38, outW - padX * 2);
+
+      // Active series legend strip
+      let lx = padX;
+      ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+      metricDef.series.filter(s => !hiddenKeys.has(s.key)).forEach(s => {
+        ctx.fillStyle = s.color;
+        ctx.fillRect(lx, 46, 9, 9);
+        ctx.fillStyle = '#334155';
+        ctx.fillText(s.name, lx + 13, 54);
+        lx += ctx.measureText(s.name).width + 26;
+      });
+
+      ctx.drawImage(img, padX, headerH, svgW, svgH);
+      URL.revokeObjectURL(url);
+
+      const safeTitle = String(titleText || metricDef.label)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 60) || 'chart';
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = `swhub-${safeTitle}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  }
+  // #endregion 03. PNG EXPORT HELPER (ZERO DEPENDENCIES)
+
+  // #region 04. SVG RENDERER & INTERACTIVE TOOLTIP
   function renderChart(container, entityData, opts = {}) {
     const metricKey = opts.metric || 'bandwidth';
     const minutes   = Number(opts.minutes) || 4320;
@@ -277,7 +359,8 @@ window.SwHubCharts = (() => {
     const wrap = document.createElement('div');
     wrap.className = 'swhub-chart-wrap';
 
-    // Header bar: Polling cadence badge + summary stats
+    // Header bar: Polling cadence badge + summary stats + PNG export button
+    const pollPlain = `Poll: ${entityData.statCollection || 9}m | Fit: ${norm.modeLabel} | ${rows.length} pt(s)`;
     const pollBadge = `Poll: ${entityData.statCollection || 9}m &bull; Fit: ${norm.modeLabel}`;
     const header = document.createElement('div');
     header.className = 'swhub-chart-meta';
@@ -285,8 +368,22 @@ window.SwHubCharts = (() => {
       <span class="swhub-chart-pill">${pollBadge}</span>
       <span class="swhub-chart-pill">${rows.length} pt(s)</span>
       <span class="swhub-chart-stats"></span>
+      <button type="button" class="sw-btn-mini swhub-chart-png-btn" title="Download this chart as a PNG image">PNG</button>
     `;
     wrap.appendChild(header);
+
+    const pngBtn = header.querySelector('.swhub-chart-png-btn');
+    if (pngBtn) {
+      pngBtn.addEventListener('click', () => {
+        if (rows.length === 0) return;
+        const rawTitle = opts.title || `${entityData.node || ''} - ${entityData.caption || metricDef.label}`;
+        const safeTitle = (window.SwHubCloak && window.SwHubCloak.enabled)
+          ? window.SwHubCloak.maskFreeText(rawTitle)
+          : rawTitle;
+        const statsText = header.querySelector('.swhub-chart-stats')?.textContent || '';
+        exportChartPng(wrap, safeTitle, pollPlain, statsText, metricDef, hiddenKeys);
+      });
+    }
 
     // Legend with clickable series toggles
     const legend = document.createElement('div');
@@ -485,7 +582,7 @@ window.SwHubCharts = (() => {
 
     drawSvg();
   }
-  // #endregion 03. SVG RENDERER & INTERACTIVE TOOLTIP
+  // #endregion 04. SVG RENDERER & INTERACTIVE TOOLTIP
 
   return { METRIC_DEFS, renderChart, buildCombinedBandwidth, formatValue, fmtBytes };
 })();

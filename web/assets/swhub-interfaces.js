@@ -3,23 +3,29 @@
 // "Look at all those blinking lights... half of them are probably 0 bps."
 // Controller for Interface Explorer & Graphs: live telemetry columns, dynamic
 // Interface Custom Property filters, polling-aware SVG charts, Graph Grid,
-// and the Avengers handoff straight into Interface Discovery.
+// Saved Presets, CSV Export, and handoff straight into Interface Discovery.
 // ============================================================================
 
 // #region 01. TELEMETRY COLUMN DEFINITIONS & STATE
-// Columns we can toggle on/off without forcing Orion to re-query the database.
-// Keeping the noisy error/discard counters off by default so the table fits on a normal monitor.
 const TELEMETRY_COLUMN_DEFS = [
-  { key: 'Inbps',          label: 'Rx (Live)',     type: 'bits',  defaultOn: true },
-  { key: 'Outbps',         label: 'Tx (Live)',     type: 'bits',  defaultOn: true },
-  { key: 'InPercentUtil',  label: 'Rx Util %',     type: 'pct',   defaultOn: true },
-  { key: 'OutPercentUtil', label: 'Tx Util %',     type: 'pct',   defaultOn: true },
-  { key: 'StatCollection', label: 'Poll',          type: 'poll',  defaultOn: true },
-  { key: 'ErrorsThisHour', label: 'Err (1h)',      type: 'warn0', defaultOn: false },
-  { key: 'ErrorsToday',    label: 'Err (Today)',   type: 'warn0', defaultOn: false },
-  { key: 'DiscardsToday',  label: 'Disc (Today)',  type: 'warn0', defaultOn: false },
-  { key: 'InBandwidth',    label: 'Speed',         type: 'bits',  defaultOn: false },
-  { key: 'TypeDescription',label: 'Type',          type: 'text',  defaultOn: false }
+  { key: 'Inbps',           label: 'Rx (Live)',    type: 'bits',  defaultOn: true },
+  { key: 'Outbps',          label: 'Tx (Live)',    type: 'bits',  defaultOn: true },
+  { key: 'InPercentUtil',   label: 'Rx Util %',    type: 'pct',   defaultOn: true },
+  { key: 'OutPercentUtil',  label: 'Tx Util %',    type: 'pct',   defaultOn: true },
+  { key: 'StatCollection',  label: 'Poll',         type: 'poll',  defaultOn: true },
+  { key: 'ErrorsThisHour',  label: 'Err (1h)',     type: 'warn0', defaultOn: false },
+  { key: 'ErrorsToday',     label: 'Err (Today)',  type: 'warn0', defaultOn: false },
+  { key: 'DiscardsToday',   label: 'Disc (Today)', type: 'warn0', defaultOn: false },
+  { key: 'InBandwidth',     label: 'Speed',        type: 'bits',  defaultOn: false },
+  { key: 'TypeDescription', label: 'Type',         type: 'text',  defaultOn: false }
+];
+
+const IFS_STATUS_PILLS = [
+  { key: '',          label: 'All Statuses' },
+  { key: 'Up',        label: 'Up Only' },
+  { key: 'Down',      label: 'Down Only' },
+  { key: 'Unmanaged', label: 'Unmanaged' },
+  { key: 'Other',     label: 'Other' }
 ];
 
 const IfSearchUI = {
@@ -40,17 +46,62 @@ const IfSearchUI = {
   lastClickedIdx: null,
   expandedIfIds: new Set(),
   gridOpen: false,
-  graphMinutes: 4320, // 3 days default - long enough to spot weekday patterns, short enough to load fast
+  graphMinutes: 4320,
   graphMetric: 'bandwidth',
   graphFitMode: 'auto',
   hideFlatlinedGraphs: false,
   metricCache: new Map(),
   // #endregion 01. TELEMETRY COLUMN DEFINITIONS & STATE
 
-  // #region 02. GRAPH TOOLBAR & TELEMETRY COLUMN PICKER
-  // Injects the Graph toolbar & Multi-Interface Graph Grid panel right above the table
-  // so index.html stays blissfully ignorant of our graphing shenanigans.
+  // #region 02. GRAPH TOOLBAR, STATUS PILLS, PRESETS & COLUMN PICKERS
   ensureGraphControls() {
+    const panelBody = document.querySelector('#stage-search-interfaces .panel-body');
+    if (panelBody && !document.getElementById('ifs-preset-bar')) {
+      const presetBar = document.createElement('div');
+      presetBar.id = 'ifs-preset-bar';
+      presetBar.className = 'swhub-preset-bar';
+      presetBar.innerHTML = `
+        <span class="preset-label">Saved Presets:</span>
+        <select id="ifs-preset-select" class="ifs-graph-select" onchange="IfSearchUI.applySelectedPreset()">
+          <option value="">-- Select Saved Preset --</option>
+        </select>
+        <button type="button" class="sw-btn-mini" onclick="IfSearchUI.saveCurrentPreset()">Save</button>
+        <button type="button" class="sw-btn-mini" onclick="IfSearchUI.deleteSelectedPreset()">Delete</button>
+        <button type="button" class="sw-btn-mini" onclick="IfSearchUI.exportPresets()">Export JSON</button>
+        <button type="button" class="sw-btn-mini" onclick="document.getElementById('ifs-preset-file').click()">Import JSON</button>
+        <input type="file" id="ifs-preset-file" accept=".json" class="hidden" onchange="IfSearchUI.importPresets(this)" />
+      `;
+      panelBody.insertBefore(presetBar, panelBody.firstChild);
+    }
+
+    if (panelBody && !document.getElementById('ifs-status-pills')) {
+      const pillBar = document.createElement('div');
+      pillBar.id = 'ifs-status-pills';
+      pillBar.className = 'vol-audit-bar';
+      const presetBar = document.getElementById('ifs-preset-bar');
+      panelBody.insertBefore(pillBar, presetBar || panelBody.firstChild);
+
+      const statusSel = document.getElementById('ifs-status');
+      if (statusSel && !statusSel.dataset.pillSynced) {
+        statusSel.dataset.pillSynced = '1';
+        statusSel.addEventListener('change', () => this.renderStatusPills());
+      }
+    }
+
+    const toolbar = document.querySelector('#stage-search-interfaces .table-toolbar');
+    if (toolbar && !document.getElementById('btn-ifs-export-csv')) {
+      const csvBtn = document.createElement('button');
+      csvBtn.id = 'btn-ifs-export-csv';
+      csvBtn.type = 'button';
+      csvBtn.className = 'sw-btn sw-btn-secondary';
+      csvBtn.textContent = 'Export CSV';
+      csvBtn.title = 'Download currently filtered & visible columns as CSV';
+      csvBtn.addEventListener('click', () => this.exportCsv());
+      const tipEl = toolbar.querySelector('.toolbar-tip');
+      if (tipEl) toolbar.insertBefore(csvBtn, tipEl);
+      else toolbar.appendChild(csvBtn);
+    }
+
     if (document.getElementById('ifs-graph-toolbar')) return;
     const thead = document.getElementById('ifs-thead');
     const tableWrap = thead ? thead.closest('.table-wrap') || thead.closest('table') : null;
@@ -61,13 +112,13 @@ const IfSearchUI = {
     bar.className = 'ifs-graph-toolbar';
     bar.innerHTML = `
       <div class="ifs-graph-bar-group">
-        <button type="button" id="btn-ifs-graph-selected" class="btn-primary" disabled onclick="IfSearchUI.openGraphGrid()">
+        <button type="button" id="btn-ifs-graph-selected" class="sw-btn sw-btn-primary" disabled onclick="IfSearchUI.openGraphGrid()">
           Graph Selected (0)
         </button>
         <button type="button" id="btn-ifs-send-disc" class="btn-handoff" disabled onclick="IfSearchUI.sendSelectedNodesToDiscovery()" title="Jump to Interface Discovery with the unique nodes from your selected rows pre-populated">
           Send to Discovery (0 nodes)
         </button>
-        <button type="button" id="btn-ifs-clear-sel" class="btn-secondary" onclick="IfSearchUI.clearGraphSelection()">
+        <button type="button" id="btn-ifs-clear-sel" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.clearGraphSelection()">
           Clear Selection
         </button>
       </div>
@@ -118,7 +169,7 @@ const IfSearchUI = {
           <strong id="ifs-grid-title">Multi-Interface Graph Grid</strong>
           <span class="ifs-grid-sub" id="ifs-grid-sub"></span>
         </div>
-        <button type="button" class="btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
+        <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
       </div>
       <div id="ifs-grid-combined"></div>
       <div id="ifs-grid-cards" class="ifs-grid-cards"></div>
@@ -126,6 +177,127 @@ const IfSearchUI = {
 
     tableWrap.parentNode.insertBefore(bar, tableWrap);
     tableWrap.parentNode.insertBefore(gridPanel, tableWrap);
+  },
+
+  renderStatusPills() {
+    const bar = document.getElementById('ifs-status-pills');
+    const sel = document.getElementById('ifs-status');
+    if (!bar || !sel) return;
+    const current = sel.value || '';
+
+    bar.innerHTML = IFS_STATUS_PILLS.map(p => {
+      const activeCls = (current === p.key) ? 'active' : '';
+      return `<button type="button" class="vol-audit-pill ${activeCls}" onclick="IfSearchUI.selectStatusPill('${escHtml(p.key)}')">${escHtml(p.label)}</button>`;
+    }).join('');
+  },
+
+  selectStatusPill(statusKey) {
+    const sel = document.getElementById('ifs-status');
+    if (sel) sel.value = statusKey;
+    this.renderStatusPills();
+    this.runSearch();
+  },
+
+  renderPresetBar() {
+    const sel = document.getElementById('ifs-preset-select');
+    if (!sel || typeof SwHubPresets === 'undefined') return;
+    const items = SwHubPresets.list('interfaces');
+    const curVal = sel.value;
+    sel.innerHTML = '<option value="">-- Select Saved Preset --</option>' +
+      items.map(p => `<option value="${escHtml(p.name)}">${escHtml(p.name)}</option>`).join('');
+    if (items.some(p => p.name === curVal)) sel.value = curVal;
+  },
+
+  saveCurrentPreset() {
+    if (typeof SwHubPresets === 'undefined') return;
+    const name = prompt('Enter a name for this Interface Explorer preset:');
+    if (!name || !name.trim()) return;
+
+    const state = {
+      nodeCaptionLike:      SwHubCloak.getInputRealValue('ifs-node').trim(),
+      interfaceCaptionLike: SwHubCloak.getInputRealValue('ifs-caption').trim(),
+      vendor:               document.getElementById('ifs-vendor')?.value.trim() || '',
+      statusFilter:         document.getElementById('ifs-status')?.value || '',
+      maxRows:              document.getElementById('ifs-max')?.value || '250',
+      hideIdle:             !!document.getElementById('ifs-hide-idle')?.checked,
+      cpFilters:            this.cpFilters,
+      selectedCpCols:       Array.from(this.selectedCpCols),
+      selectedTelemetryCols: Array.from(this.selectedTelemetryCols)
+    };
+
+    SwHubPresets.save('interfaces', name.trim(), state);
+    this.renderPresetBar();
+    document.getElementById('ifs-preset-select').value = name.trim();
+    SwHubUI.log(`Saved Interface preset '${name.trim()}'.`, 'ok');
+  },
+
+  applySelectedPreset() {
+    const sel = document.getElementById('ifs-preset-select');
+    if (!sel || !sel.value) return;
+    const preset = SwHubPresets.list('interfaces').find(p => p.name === sel.value);
+    if (!preset) return;
+    const s = preset.state;
+
+    const setInput = (id, val) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.value = val || '';
+      delete el.dataset.realVal;
+      delete el.dataset.cloakedDisplay;
+    };
+
+    setInput('ifs-node', s.nodeCaptionLike);
+    setInput('ifs-caption', s.interfaceCaptionLike);
+    setInput('ifs-vendor', s.vendor);
+    if (document.getElementById('ifs-status')) document.getElementById('ifs-status').value = s.statusFilter || '';
+    if (document.getElementById('ifs-max')) document.getElementById('ifs-max').value = s.maxRows || '250';
+    if (document.getElementById('ifs-hide-idle')) document.getElementById('ifs-hide-idle').checked = !!s.hideIdle;
+
+    this.cpFilters = Array.isArray(s.cpFilters) ? s.cpFilters.map(f => ({ ...f })) : [];
+    if (Array.isArray(s.selectedCpCols)) {
+      this.selectedCpCols = new Set(s.selectedCpCols);
+      this.renderCpColumnPicker();
+    }
+    if (Array.isArray(s.selectedTelemetryCols)) {
+      this.selectedTelemetryCols = new Set(s.selectedTelemetryCols);
+      this.renderTelemetryColumnPicker();
+    }
+
+    if (SwHubCloak.enabled) SwHubCloak.syncFilterInputs();
+    this.renderStatusPills();
+    this.renderCpChips();
+    SwHubUI.log(`Loaded Interface preset '${preset.name}'.`, 'info');
+    this.runSearch();
+  },
+
+  deleteSelectedPreset() {
+    const sel = document.getElementById('ifs-preset-select');
+    if (!sel || !sel.value) return;
+    if (!confirm(`Delete saved preset '${sel.value}'?`)) return;
+    SwHubPresets.remove('interfaces', sel.value);
+    this.renderPresetBar();
+    SwHubUI.log(`Deleted Interface preset '${sel.value}'.`, 'warn');
+  },
+
+  exportPresets() {
+    if (!SwHubPresets.exportJson('interfaces', 'swhub-interface-presets')) {
+      alert('No saved Interface presets to export yet.');
+    }
+  },
+
+  async importPresets(inputEl) {
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+    try {
+      const text  = await file.text();
+      const count = SwHubPresets.importJsonText('interfaces', text);
+      this.renderPresetBar();
+      SwHubUI.log(`Imported ${count} Interface preset(s) from ${file.name}.`, 'ok');
+    } catch (err) {
+      alert(`Failed to import presets: ${err.message}`);
+    } finally {
+      inputEl.value = '';
+    }
   },
 
   renderTelemetryColumnPicker() {
@@ -166,7 +338,7 @@ const IfSearchUI = {
     this.renderTelemetryColumnPicker();
     this.renderTable();
   },
-  // #endregion 02. GRAPH TOOLBAR & TELEMETRY COLUMN PICKER
+  // #endregion 02. GRAPH TOOLBAR, STATUS PILLS, PRESETS & COLUMN PICKERS
 
   // #region 03. LIVE INTERFACE CUSTOM PROPERTY SCHEMA & FILTER BUILDER
   async ensureSchemaLoaded() {
@@ -175,7 +347,6 @@ const IfSearchUI = {
     }
   },
 
-  // Pulls whatever bizarre Custom Properties your Orion admins invented over the last 12 years
   async loadSchema(force = false) {
     if (force) this.valuesCache.clear();
     const badge = document.getElementById('ifsearch-schema-badge');
@@ -201,7 +372,6 @@ const IfSearchUI = {
           return `<option value="${escHtml(cp.Field)}">${escHtml(cp.Field)} (${escHtml(cp.DataType)}${tag})</option>`;
         }).join('');
 
-      // Pre-select the first 4 CPs so the table isn't lonely on first load
       if (this.selectedCpCols.size === 0) {
         this.schema.slice(0, 4).forEach(cp => this.selectedCpCols.add(cp.Field));
       }
@@ -249,7 +419,6 @@ const IfSearchUI = {
     this.renderCpColumnPicker();
   },
 
-  // Lazy-loads and caches distinct live CP values so we don't DDoS Orion every time you poke the dropdown
   async onCpFieldChange() {
     const field = document.getElementById('ifs-cp-field').value;
     const hint  = document.getElementById('ifs-cp-hint');
@@ -307,7 +476,6 @@ const IfSearchUI = {
     }
 
     this.cpFilters.push({ Field: field, Operator: op, Value: val });
-    // Automatically add the filtered CP as a visible table column so you can actually verify your filter worked
     this.selectedCpCols.add(field);
     this.renderCpColumnPicker();
     this.renderCpChips();
@@ -346,8 +514,7 @@ const IfSearchUI = {
   },
   // #endregion 03. LIVE INTERFACE CUSTOM PROPERTY SCHEMA & FILTER BUILDER
 
-  // #region 04. SEARCH EXECUTION, SELECTION & DISCOVERY HANDOFF
-  // Reset everything back to factory fresh (minus the regrets)
+  // #region 04. SEARCH EXECUTION, SELECTION, CSV EXPORT & HANDOFF
   clearAll() {
     ['ifs-node', 'ifs-caption', 'ifs-vendor', 'ifs-cp-val', 'ifs-table-filter'].forEach(id => {
       const el = document.getElementById(id);
@@ -365,6 +532,7 @@ const IfSearchUI = {
     this.selectedIfIds.clear();
     this.expandedIfIds.clear();
     this.closeGraphGrid();
+    this.renderStatusPills();
     this.renderCpChips();
     document.getElementById('ifs-status-meta').textContent = 'Filters cleared.';
     this.renderTable();
@@ -378,7 +546,6 @@ const IfSearchUI = {
     btn.textContent = 'Querying Orion...';
     meta.textContent = 'Querying Orion.NPM.Interfaces with live telemetry & Custom Properties...';
 
-    // Hide Idle filters out interfaces pushing less than 1 Kbps (goodbye, 500 dead access ports)
     const hideIdle = document.getElementById('ifs-hide-idle')?.checked || false;
 
     const payload = {
@@ -445,6 +612,46 @@ const IfSearchUI = {
     return raw;
   },
 
+  getVisibleColumnDefs() {
+    const baseCols = [
+      { key: 'StatusText', label: 'Status' },
+      { key: 'Node',       label: 'Node' },
+      { key: 'IPAddress',  label: 'IP Address' },
+      { key: 'Caption',    label: 'Interface Caption' },
+      { key: 'Vendor',     label: 'Vendor' }
+    ];
+    const telCols = TELEMETRY_COLUMN_DEFS.filter(c => this.selectedTelemetryCols.has(c.key));
+    const cpCols  = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
+    return { baseCols, telCols, cpCols, allCols: [...baseCols, ...telCols, ...cpCols] };
+  },
+
+  exportCsv() {
+    if (!this.visibleRows || this.visibleRows.length === 0) {
+      alert('No visible interface rows to export.');
+      return;
+    }
+
+    const { allCols } = this.getVisibleColumnDefs();
+    const headers = allCols.map(c => c.label);
+    const telMap  = new Map(TELEMETRY_COLUMN_DEFS.map(c => [c.key, c]));
+
+    const csvRows = this.visibleRows.map(r => allCols.map(c => {
+      const tel = telMap.get(c.key);
+      if (tel) {
+        const raw = r[tel.key];
+        if (tel.type === 'bits')  return fmtBitsShort(raw);
+        if (tel.type === 'pct')   return `${Number(raw || 0).toFixed(1)}%`;
+        if (tel.type === 'poll')  return raw ? `${raw}m` : '9m';
+        return raw ?? '';
+      }
+      return this.getDisplayCellValue(r, c.key);
+    }));
+
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    SwHubExport.downloadCsv(`swhub-interfaces-${stamp}.csv`, headers, csvRows);
+    SwHubUI.log(`Exported ${csvRows.length} interface row(s) to CSV${SwHubCloak.enabled ? ' (Cloak-masked)' : ''}.`, 'ok');
+  },
+
   getSelectedUniqueNodes() {
     const nodes = new Set();
     for (const r of this.rows) {
@@ -471,7 +678,6 @@ const IfSearchUI = {
     }
   },
 
-  // "Avengers, assemble!" - Toss the unique parent nodes straight over to Interface Discovery
   async sendSelectedNodesToDiscovery() {
     const nodes = this.getSelectedUniqueNodes();
     if (nodes.length === 0) return;
@@ -488,7 +694,6 @@ const IfSearchUI = {
     this.renderTable();
   },
 
-  // Capped at 25 because graphing 250 interfaces at once is how browser tabs meet their maker
   toggleMasterGraphCheck(el) {
     if (el.checked) {
       this.visibleRows.slice(0, 25).forEach(r => this.selectedIfIds.add(Number(r.InterfaceID)));
@@ -498,12 +703,9 @@ const IfSearchUI = {
     this.renderTable();
   },
 
-  handleCheckClick(e, idx, interfaceId) {
-    e.stopPropagation();
+  applySelectionChange(idx, interfaceId, targetState, isShift) {
     const id = Number(interfaceId);
-    const targetState = e.target.checked;
-
-    if (e.shiftKey && this.lastClickedIdx !== null) {
+    if (isShift && this.lastClickedIdx !== null) {
       const start = Math.min(this.lastClickedIdx, idx);
       const end   = Math.max(this.lastClickedIdx, idx);
       for (let i = start; i <= end; i++) {
@@ -517,14 +719,24 @@ const IfSearchUI = {
       if (targetState) this.selectedIfIds.add(id);
       else this.selectedIfIds.delete(id);
     }
-
     this.lastClickedIdx = idx;
     this.renderTable();
   },
-  // #endregion 04. SEARCH EXECUTION, SELECTION & DISCOVERY HANDOFF
+
+  handleCheckClick(e, idx, interfaceId) {
+    e.stopPropagation();
+    this.applySelectionChange(idx, interfaceId, e.target.checked, e.shiftKey);
+  },
+
+  handleRowClick(e, idx, interfaceId) {
+    if (e.target.closest('button, input, a, select, label')) return;
+    const id = Number(interfaceId);
+    const nextState = !this.selectedIfIds.has(id);
+    this.applySelectionChange(idx, id, nextState, e.shiftKey);
+  },
+  // #endregion 04. SEARCH EXECUTION, SELECTION, CSV EXPORT & HANDOFF
 
   // #region 05. POLLING-AWARE METRICS & SVG GRAPHING
-  // Fetches only the uncached interface/metric/timeframe combos so switching Polling Fit stays instant
   async fetchInterfaceMetrics(ids) {
     const metric  = this.graphMetric;
     const minutes = this.graphMinutes;
@@ -550,7 +762,6 @@ const IfSearchUI = {
     return ids.map(id => this.metricCache.get(`${id}:${metric}:${minutes}`)).filter(Boolean);
   },
 
-  // "He's dead, Jim." - Detects interfaces that stayed flatlined across the whole selected window
   isItemFlatlined(item) {
     const pts = item.points || [];
     if (pts.length === 0) return true;
@@ -589,11 +800,15 @@ const IfSearchUI = {
         slot.innerHTML = '<div class="swhub-chart-empty">No metric data returned for this interface.</div>';
         return;
       }
-      window.SwHubCharts.renderChart(slot, items[0], {
+      const it = items[0];
+      const dispNode = SwHubCloak.maskNode(it.node);
+      const dispCap  = SwHubCloak.maskInterfaceCaption(it.caption);
+      window.SwHubCharts.renderChart(slot, it, {
         metric:  this.graphMetric,
         minutes: this.graphMinutes,
         fitMode: this.graphFitMode,
-        height:  230
+        height:  230,
+        title:   `${dispNode} - ${dispCap}`
       });
     } catch (err) {
       slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
@@ -634,7 +849,6 @@ const IfSearchUI = {
         return;
       }
 
-      // When graphing 2+ bandwidth circuits, auto-build a Combined Total rollup card at the top
       if (this.graphMetric === 'bandwidth' && items.length >= 2) {
         const combined = window.SwHubCharts.buildCombinedBandwidth(items, this.graphFitMode);
         combEl.innerHTML = `
@@ -650,7 +864,8 @@ const IfSearchUI = {
           metric:  'bandwidth',
           minutes: this.graphMinutes,
           fitMode: 'raw',
-          height:  240
+          height:  240,
+          title:   combined.node
         });
       }
 
@@ -671,11 +886,14 @@ const IfSearchUI = {
       items.forEach(it => {
         const target = document.getElementById(`ifs-grid-chart-${it.interfaceId}`);
         if (target) {
+          const dispNode = SwHubCloak.maskNode(it.node);
+          const dispCap  = SwHubCloak.maskInterfaceCaption(it.caption);
           window.SwHubCharts.renderChart(target, it, {
             metric:  this.graphMetric,
             minutes: this.graphMinutes,
             fitMode: this.graphFitMode,
-            height:  215
+            height:  215,
+            title:   `${dispNode} - ${dispCap}`
           });
         }
       });
@@ -726,7 +944,6 @@ const IfSearchUI = {
     }
     if (colDef.type === 'pct') {
       const n = Number(val || 0);
-      // 80%+ gets the angry red paint; 50%+ gets the "maybe check on that" amber
       const cls = n >= 80 ? 'tel-warn-high' : (n >= 50 ? 'tel-warn-med' : '');
       return `<td class="mono-cell ${cls}">${n.toFixed(1)}%</td>`;
     }
@@ -747,16 +964,7 @@ const IfSearchUI = {
     const tbody = document.getElementById('ifs-tbody');
     const q     = (document.getElementById('ifs-table-filter').value || '').trim().toLowerCase();
 
-    const baseCols = [
-      { key: 'StatusText', label: 'Status' },
-      { key: 'Node',       label: 'Node' },
-      { key: 'IPAddress',  label: 'IP Address' },
-      { key: 'Caption',    label: 'Interface Caption' },
-      { key: 'Vendor',     label: 'Vendor' }
-    ];
-    const telCols = TELEMETRY_COLUMN_DEFS.filter(c => this.selectedTelemetryCols.has(c.key));
-    const cpCols  = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
-    const allCols = [...baseCols, ...telCols, ...cpCols];
+    const { telCols, allCols } = this.getVisibleColumnDefs();
     const totalColSpan = allCols.length + 2;
 
     thead.innerHTML = '<tr>' +
@@ -809,7 +1017,7 @@ const IfSearchUI = {
       }).join('');
 
       html += `
-        <tr class="${isSel ? 'row-selected' : ''}">
+        <tr class="${isSel ? 'row-selected' : ''}" onclick="IfSearchUI.handleRowClick(event, ${idx}, ${id})">
           <td class="col-check">
             <input type="checkbox" ${isSel ? 'checked' : ''} onclick="IfSearchUI.handleCheckClick(event, ${idx}, ${id})" />
           </td>
@@ -845,7 +1053,6 @@ const IfSearchUI = {
 
     tbody.innerHTML = html;
 
-    // Re-hydrate any open inline charts after a sort or column toggle
     this.expandedIfIds.forEach(id => {
       if (document.getElementById(`ifs-inline-chart-${id}`)) {
         this.renderInlineChartSlot(id);

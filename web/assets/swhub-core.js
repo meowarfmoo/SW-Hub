@@ -1,7 +1,8 @@
 // ============================================================================
 // web/assets/swhub-core.js
 // "One file to rule them all... well, the core shell anyway."
-// Core API layer, shared state, Cloak/Demo Mode, Permissions, Sidebar & Bootstrap.
+// Core API layer, shared state, Cloak/Demo Mode, Permissions, Presets,
+// CSV Export, Quick Server Switcher, Sidebar & Bootstrap.
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -21,7 +22,7 @@ const SwHubApi = {
 };
 // #endregion 01. API SERVICE LAYER
 
-// #region 02. STATE & UTILITIES
+// #region 02. STATE, UTILITIES, PRESETS & CSV EXPORT
 const SwHubState = {
   health: null,
   lastConn: null,
@@ -87,11 +88,125 @@ function formatMetaLink(val, type = 'url') {
   }
   return `<span>${escHtml(clean)}</span>`;
 }
-// #endregion 02. STATE & UTILITIES
+
+const SwHubPresets = {
+  storageKey(ns) {
+    return `swhub_presets_${ns}`;
+  },
+
+  list(ns) {
+    try {
+      const raw = localStorage.getItem(this.storageKey(ns));
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter(p => p && p.name && p.state) : [];
+    } catch (_) {
+      return [];
+    }
+  },
+
+  writeAll(ns, items) {
+    localStorage.setItem(this.storageKey(ns), JSON.stringify(items));
+  },
+
+  save(ns, name, state) {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return [];
+    const items = this.list(ns).filter(p => p.name.toLowerCase() !== cleanName.toLowerCase());
+    items.push({
+      name: cleanName,
+      updatedAt: new Date().toISOString(),
+      state
+    });
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    this.writeAll(ns, items);
+    return items;
+  },
+
+  remove(ns, name) {
+    const items = this.list(ns).filter(p => p.name !== name);
+    this.writeAll(ns, items);
+    return items;
+  },
+
+  exportJson(ns, filePrefix) {
+    const items = this.list(ns);
+    if (items.length === 0) return false;
+    const payload = {
+      schema: 'swhub-presets-v1',
+      namespace: ns,
+      exportedAt: new Date().toISOString(),
+      presets: items
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url  = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${filePrefix || `swhub-${ns}-presets`}-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return true;
+  },
+
+  importJsonText(ns, jsonText) {
+    const parsed = JSON.parse(jsonText);
+    const incoming = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.presets) ? parsed.presets : []);
+    const valid = incoming.filter(p => p && typeof p.name === 'string' && p.name.trim() && p.state && typeof p.state === 'object');
+    if (valid.length === 0) {
+      throw new Error('No valid presets found in JSON file.');
+    }
+    let items = this.list(ns);
+    for (const p of valid) {
+      const cleanName = p.name.trim();
+      items = items.filter(existing => existing.name.toLowerCase() !== cleanName.toLowerCase());
+      items.push({
+        name: cleanName,
+        updatedAt: p.updatedAt || new Date().toISOString(),
+        state: p.state
+      });
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    this.writeAll(ns, items);
+    return valid.length;
+  }
+};
+
+const SwHubExport = {
+  escapeCsvCell(val) {
+    const str = String(val ?? '');
+    if (/[",\r\n]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  },
+
+  downloadCsv(fileName, headers, rows) {
+    const lines = [];
+    lines.push(headers.map(h => this.escapeCsvCell(h)).join(','));
+    for (const row of rows) {
+      lines.push(row.map(cell => this.escapeCsvCell(cell)).join(','));
+    }
+    const csvContent = '\uFEFF' + lines.join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+    const url  = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+};
+// #endregion 02. STATE, UTILITIES, PRESETS & CSV EXPORT
 
 // #region 02B. CLOAK / DEMO MODE ENGINE
 const SwHubCloak = {
   enabled: false,
+  serverMap: new Map(),
   nodeMap: new Map(),
   ipMap: new Map(),
   descMap: new Map(),
@@ -123,6 +238,15 @@ const SwHubCloak = {
     }
 
     const centerBox = document.getElementById('sw-topbar-center');
+    if (centerBox && !document.getElementById('quick-server-select')) {
+      const qSel = document.createElement('select');
+      qSel.id = 'quick-server-select';
+      qSel.className = 'sw-quick-server hidden';
+      qSel.title = 'Quick-switch between SavedServers (configured in settings.json)';
+      qSel.addEventListener('change', (e) => SwHubUI.switchQuickServer(e.target.value));
+      centerBox.appendChild(qSel);
+    }
+
     if (centerBox && !document.getElementById('btn-perms-pill')) {
       const pBtn = document.createElement('button');
       pBtn.id = 'btn-perms-pill';
@@ -148,8 +272,14 @@ const SwHubCloak = {
   },
 
   maskServer(val) {
-    if (!this.enabled || !val) return val || '';
-    return 'orion-demo.example.local';
+    const raw = String(val ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    const key = raw.toLowerCase();
+    if (!this.serverMap.has(key)) {
+      const num = String(this.serverMap.size + 1).padStart(2, '0');
+      this.serverMap.set(key, `orion-demo-${num}.example.local`);
+    }
+    return this.serverMap.get(key);
   },
 
   maskWebEngine(val) {
@@ -306,10 +436,17 @@ const SwHubCloak = {
     let out = String(text ?? '');
     if (!this.enabled || !out) return out;
 
-    const servers = [SwHubState.health?.orionServer, SwHubState.lastConn?.rawServer, SwHubState.lastConn?.orionWebServer].filter(Boolean);
+    const servers = [
+      ...asArray(SwHubState.health?.savedServers),
+      SwHubState.health?.orionServer,
+      SwHubState.lastConn?.rawServer,
+      SwHubState.lastConn?.orionWebServer
+    ].filter(Boolean);
+
     for (const s of servers) {
-      const esc = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(esc, 'gi'), 'orion-demo.example.local');
+      const esc = String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const masked = (s === SwHubState.lastConn?.orionWebServer) ? this.maskWebEngine(s) : this.maskServer(s);
+      out = out.replace(new RegExp(esc, 'gi'), masked);
     }
 
     const acct = SwHubState.permissions?.accountName;
@@ -376,6 +513,7 @@ const SwHubCloak = {
     setTextIfExists('cloak-btn-label', this.enabled ? 'CLOAK ACTIVE' : 'Cloak: OFF');
 
     if (this.enabled) {
+      asArray(SwHubState.health?.savedServers).forEach(s => this.maskServer(s));
       if (typeof DiscoverUI !== 'undefined') {
         DiscoverUI.rows.forEach(r => { this.maskNode(r.Node); this.maskIp(r.IPAddress); });
       }
@@ -846,6 +984,8 @@ const SwHubUI = {
 
     if (isSearchIf && typeof IfSearchUI !== 'undefined') {
       IfSearchUI.ensureGraphControls();
+      IfSearchUI.renderStatusPills();
+      IfSearchUI.renderPresetBar();
       IfSearchUI.renderTelemetryColumnPicker();
       IfSearchUI.ensureSchemaLoaded();
     }
@@ -884,7 +1024,43 @@ const SwHubUI = {
     this.log(`Opened module stage: [${mod.category}] ${mod.name} (v${mod.version})`);
   },
 
-  // #region 03A. HEALTH & CONNECTION
+  // #region 03A. HEALTH, CONNECTION & QUICK SERVER SWITCH
+  renderQuickServers() {
+    const qSel = document.getElementById('quick-server-select');
+    if (!qSel) return;
+
+    const list = asArray(SwHubState.health?.savedServers).filter(Boolean);
+    const activeSrv = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+
+    if (activeSrv && !list.some(s => s.toLowerCase() === activeSrv.toLowerCase())) {
+      list.push(activeSrv);
+    }
+
+    if (list.length <= 1) {
+      qSel.classList.add('hidden');
+      return;
+    }
+
+    qSel.innerHTML = list.map(s => {
+      const disp = SwHubCloak.maskServer(s);
+      const sel  = (s.toLowerCase() === activeSrv.toLowerCase()) ? 'selected' : '';
+      return `<option value="${escHtml(s)}" ${sel}>${escHtml(disp)}</option>`;
+    }).join('');
+    qSel.classList.remove('hidden');
+  },
+
+  async switchQuickServer(targetServer) {
+    const clean = String(targetServer || '').trim();
+    if (!clean) return;
+    const current = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+    if (clean.toLowerCase() === current.toLowerCase()) return;
+
+    this.log(`Quick-switching Orion target to ${SwHubCloak.maskServer(clean)}...`, 'info');
+    await this.testConnection({ server: clean });
+    await this.loadHealth();
+    await this.loadNodeLookups();
+  },
+
   renderConnectionUi() {
     const h = SwHubState.health;
     const c = SwHubState.lastConn;
@@ -920,6 +1096,8 @@ const SwHubUI = {
       document.getElementById('conn-mode').textContent = h.connectionMode;
       document.getElementById('kpi-mode').textContent = h.connectionMode;
     }
+
+    this.renderQuickServers();
   },
 
   async loadHealth() {
@@ -1003,8 +1181,14 @@ const SwHubUI = {
     fb.textContent = 'Testing SWIS connection...';
 
     let srvInput = document.getElementById('input-server').value.trim();
-    if (SwHubCloak.enabled && srvInput === 'orion-demo.example.local') {
-      srvInput = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+    if (SwHubCloak.enabled) {
+      const realSrv = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+      if (srvInput === SwHubCloak.maskServer(realSrv) || /^orion-demo(-\d+)?\.example\.local$/i.test(srvInput)) {
+        for (const [k, v] of SwHubCloak.serverMap.entries()) {
+          if (v.toLowerCase() === srvInput.toLowerCase()) { srvInput = k; break; }
+        }
+        if (/^orion-demo(-\d+)?\.example\.local$/i.test(srvInput)) srvInput = realSrv;
+      }
     }
 
     const payload = {
@@ -1025,7 +1209,7 @@ const SwHubUI = {
       fb.textContent = SwHubCloak.maskFreeText(res.error || 'Connection failed.');
     }
   },
-  // #endregion 03A. HEALTH & CONNECTION
+  // #endregion 03A. HEALTH, CONNECTION & QUICK SERVER SWITCH
 
   // #region 03B. MODULES, CLEAN SIDEBAR NAV & LOGS
   async loadModules() {

@@ -1106,10 +1106,28 @@ function Invoke-RequestRouter {
         }
 
         if ($method -eq "GET" -and $path -eq "/api/health") {
+            $savedSrvs = [System.Collections.Generic.List[string]]::new()
+            $seenSrvs  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            if ($script:HubConfig.SavedServers) {
+                foreach ($s in @($script:HubConfig.SavedServers)) {
+                    $clean = ([string]$s).Trim()
+                    if ($clean -and $seenSrvs.Add($clean)) { $savedSrvs.Add($clean) }
+                }
+            }
+            if ($script:HubConfig.OrionServer) {
+                $defSrv = ([string]$script:HubConfig.OrionServer).Trim()
+                if ($defSrv -and $seenSrvs.Add($defSrv)) { $savedSrvs.Insert(0, $defSrv) }
+            }
+            if ($script:Session.OrionServer) {
+                $curSrv = ([string]$script:Session.OrionServer).Trim()
+                if ($curSrv -and $seenSrvs.Add($curSrv)) { $savedSrvs.Add($curSrv) }
+            }
+
             Send-JsonResponse -Response $res -Payload @{
                 ok             = $true
                 hubRoot        = $HubRoot
                 orionServer    = $script:Session.OrionServer
+                savedServers   = @($savedSrvs)
                 connectionMode = $script:Session.ConnectionMode
                 hasVaultedCred = (Test-Path $script:HubConfig.CredentialPath)
                 hasSessionCred = ($null -ne $script:Session.Credential)

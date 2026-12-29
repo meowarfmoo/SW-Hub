@@ -2185,3 +2185,57 @@ body.cloak-active .sw-topbar {
 }
 /* #endregion 19. VOLUME EXPLORER & AUDIT */
 
+/* #region 20. EXPLORER QOL, PRESETS & QUICK SERVER SWITCH */
+.sw-quick-server {
+  background: #171c22;
+  color: #f8fafc;
+  border: 1px solid #3b4654;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-family: var(--sw-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sw-quick-server:hover,
+.sw-quick-server:focus {
+  outline: none;
+  border-color: var(--sw-orange);
+}
+
+.swhub-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 7px 10px;
+  background: #f8fafc;
+  border: 1px solid var(--sw-border);
+  border-radius: 4px;
+}
+
+.preset-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--sw-muted);
+  margin-right: 2px;
+}
+
+.swhub-chart-png-btn {
+  margin-left: 6px;
+  background: #ffffff;
+  color: #0369a1;
+  border-color: #bae6fd;
+  font-weight: 700;
+}
+
+.swhub-chart-png-btn:hover {
+  background: #0073ae;
+  color: #ffffff;
+  border-color: #0073ae;
+}
+/* #endregion 20. EXPLORER QOL, PRESETS & QUICK SERVER SWITCH */
+

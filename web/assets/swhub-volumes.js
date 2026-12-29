@@ -3,7 +3,7 @@
 // "We're gonna need a bigger disk... or fewer orphaned mount points."
 // Controller for Volume Explorer & Audit: capacity bars, stale/orphaned mount
 // presets, Volume Custom Property filters, polling-aware SVG history charts,
-// and Dry-Run-first volume cleanup.
+// Saved Presets, CSV Export, and Dry-Run-first volume cleanup.
 // ============================================================================
 
 // #region 01. TELEMETRY COLUMN DEFINITIONS & AUDIT PRESETS
@@ -59,7 +59,7 @@ const VolumeUI = {
   cleanupPreview: null,
   // #endregion 01. TELEMETRY COLUMN DEFINITIONS & AUDIT PRESETS
 
-  // #region 02. STAGE DOM INJECTION & COLUMN PICKERS
+  // #region 02. STAGE DOM INJECTION, PRESETS & COLUMN PICKERS
   ensureStage() {
     if (this.stageInjected || document.getElementById('stage-search-volumes')) {
       this.stageInjected = true;
@@ -87,6 +87,18 @@ const VolumeUI = {
         </div>
         <div class="panel-body">
           <div class="vol-audit-bar" id="vol-audit-pills"></div>
+
+          <div class="swhub-preset-bar" id="vol-preset-bar">
+            <span class="preset-label">Saved Presets:</span>
+            <select id="vol-preset-select" class="ifs-graph-select" onchange="VolumeUI.applySelectedPreset()">
+              <option value="">-- Select Saved Preset --</option>
+            </select>
+            <button type="button" class="sw-btn-mini" onclick="VolumeUI.saveCurrentPreset()">Save</button>
+            <button type="button" class="sw-btn-mini" onclick="VolumeUI.deleteSelectedPreset()">Delete</button>
+            <button type="button" class="sw-btn-mini" onclick="VolumeUI.exportPresets()">Export JSON</button>
+            <button type="button" class="sw-btn-mini" onclick="document.getElementById('vol-preset-file').click()">Import JSON</button>
+            <input type="file" id="vol-preset-file" accept=".json" class="hidden" onchange="VolumeUI.importPresets(this)" />
+          </div>
 
           <div class="filter-grid">
             <div class="form-row">
@@ -285,7 +297,8 @@ const VolumeUI = {
 
         <div class="table-toolbar">
           <input type="text" id="vol-table-filter" class="toolbar-search" placeholder="Instant filter across Node, IP, Volume Caption, Type, Audit Flags, or CP values..." oninput="VolumeUI.renderTable()" />
-          <span class="toolbar-tip">Tip: Shift+Click checkboxes for range select &bull; Graph Grid caps at 25 volumes</span>
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="VolumeUI.exportCsv()" title="Download currently filtered &amp; visible columns as CSV">Export CSV</button>
+          <span class="toolbar-tip">Tip: Click any row &bull; Shift+Click for range select &bull; Graph Grid caps at 25 volumes</span>
         </div>
 
         <div class="table-wrap">
@@ -311,7 +324,116 @@ const VolumeUI = {
 
     this.stageInjected = true;
     this.renderAuditPills();
+    this.renderPresetBar();
     this.renderTelemetryColumnPicker();
+  },
+
+  renderPresetBar() {
+    const sel = document.getElementById('vol-preset-select');
+    if (!sel || typeof SwHubPresets === 'undefined') return;
+    const items = SwHubPresets.list('volumes');
+    const curVal = sel.value;
+    sel.innerHTML = '<option value="">-- Select Saved Preset --</option>' +
+      items.map(p => `<option value="${escHtml(p.name)}">${escHtml(p.name)}</option>`).join('');
+    if (items.some(p => p.name === curVal)) sel.value = curVal;
+  },
+
+  saveCurrentPreset() {
+    if (typeof SwHubPresets === 'undefined') return;
+    const name = prompt('Enter a name for this Volume Explorer preset:');
+    if (!name || !name.trim()) return;
+
+    const state = {
+      nodeCaptionLike:       SwHubCloak.getInputRealValue('vol-node').trim(),
+      volumeCaptionLike:     SwHubCloak.getInputRealValue('vol-caption').trim(),
+      vendor:                document.getElementById('vol-vendor')?.value.trim() || '',
+      volumeTypeFilter:      document.getElementById('vol-type')?.value || '',
+      statusFilter:          document.getElementById('vol-status')?.value || '',
+      auditPreset:           this.auditPreset || '',
+      minPercentUsed:        document.getElementById('vol-min-pct')?.value || '-1',
+      staleMinutes:          document.getElementById('vol-stale-mins')?.value || '1440',
+      maxRows:               document.getElementById('vol-max')?.value || '250',
+      cpFilters:             this.cpFilters,
+      selectedCpCols:        Array.from(this.selectedCpCols),
+      selectedTelemetryCols: Array.from(this.selectedTelemetryCols)
+    };
+
+    SwHubPresets.save('volumes', name.trim(), state);
+    this.renderPresetBar();
+    document.getElementById('vol-preset-select').value = name.trim();
+    SwHubUI.log(`Saved Volume preset '${name.trim()}'.`, 'ok');
+  },
+
+  applySelectedPreset() {
+    const sel = document.getElementById('vol-preset-select');
+    if (!sel || !sel.value) return;
+    const preset = SwHubPresets.list('volumes').find(p => p.name === sel.value);
+    if (!preset) return;
+    const s = preset.state;
+
+    const setInput = (id, val) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.value = val || '';
+      delete el.dataset.realVal;
+      delete el.dataset.cloakedDisplay;
+    };
+
+    setInput('vol-node', s.nodeCaptionLike);
+    setInput('vol-caption', s.volumeCaptionLike);
+    setInput('vol-vendor', s.vendor);
+    if (document.getElementById('vol-type')) document.getElementById('vol-type').value = s.volumeTypeFilter ?? 'StorageOnly';
+    if (document.getElementById('vol-status')) document.getElementById('vol-status').value = s.statusFilter || '';
+    if (document.getElementById('vol-min-pct')) document.getElementById('vol-min-pct').value = s.minPercentUsed ?? '-1';
+    if (document.getElementById('vol-stale-mins')) document.getElementById('vol-stale-mins').value = s.staleMinutes || '1440';
+    if (document.getElementById('vol-max')) document.getElementById('vol-max').value = s.maxRows || '250';
+
+    this.auditPreset = s.auditPreset || '';
+    this.cpFilters = Array.isArray(s.cpFilters) ? s.cpFilters.map(f => ({ ...f })) : [];
+    if (Array.isArray(s.selectedCpCols)) {
+      this.selectedCpCols = new Set(s.selectedCpCols);
+      this.renderCpColumnPicker();
+    }
+    if (Array.isArray(s.selectedTelemetryCols)) {
+      this.selectedTelemetryCols = new Set(s.selectedTelemetryCols);
+      this.renderTelemetryColumnPicker();
+    }
+
+    if (SwHubCloak.enabled) SwHubCloak.syncFilterInputs();
+    this.renderAuditPills();
+    this.renderCpChips();
+    SwHubUI.log(`Loaded Volume preset '${preset.name}'.`, 'info');
+    this.runSearch();
+  },
+
+  deleteSelectedPreset() {
+    const sel = document.getElementById('vol-preset-select');
+    if (!sel || !sel.value) return;
+    if (!confirm(`Delete saved preset '${sel.value}'?`)) return;
+    SwHubPresets.remove('volumes', sel.value);
+    this.renderPresetBar();
+    SwHubUI.log(`Deleted Volume preset '${sel.value}'.`, 'warn');
+  },
+
+  exportPresets() {
+    if (!SwHubPresets.exportJson('volumes', 'swhub-volume-presets')) {
+      alert('No saved Volume presets to export yet.');
+    }
+  },
+
+  async importPresets(inputEl) {
+    const file = inputEl?.files?.[0];
+    if (!file) return;
+    try {
+      const text  = await file.text();
+      const count = SwHubPresets.importJsonText('volumes', text);
+      this.renderPresetBar();
+      SwHubUI.log(`Imported ${count} Volume preset(s) from ${file.name}.`, 'ok');
+    } catch (err) {
+      alert(`Failed to import presets: ${err.message}`);
+    } finally {
+      inputEl.value = '';
+    }
   },
 
   renderAuditPills() {
@@ -374,7 +496,7 @@ const VolumeUI = {
     this.renderTelemetryColumnPicker();
     this.renderTable();
   },
-  // #endregion 02. STAGE DOM INJECTION & COLUMN PICKERS
+  // #endregion 02. STAGE DOM INJECTION, PRESETS & COLUMN PICKERS
 
   // #region 03. LIVE VOLUME CUSTOM PROPERTY SCHEMA & FILTER BUILDER
   async ensureSchemaLoaded() {
@@ -555,7 +677,7 @@ const VolumeUI = {
   },
   // #endregion 03. LIVE VOLUME CUSTOM PROPERTY SCHEMA & FILTER BUILDER
 
-  // #region 04. SEARCH EXECUTION & SELECTION
+  // #region 04. SEARCH EXECUTION, SELECTION & CSV EXPORT
   clearAll() {
     ['vol-node', 'vol-caption', 'vol-vendor', 'vol-cp-val', 'vol-table-filter'].forEach(id => {
       const el = document.getElementById(id);
@@ -670,6 +792,52 @@ const VolumeUI = {
     return raw;
   },
 
+  getVisibleColumnDefs() {
+    const baseCols = [
+      { key: 'StatusText', label: 'Status' },
+      { key: 'Node',       label: 'Node' },
+      { key: 'IPAddress',  label: 'IP Address' },
+      { key: 'Caption',    label: 'Volume Caption' },
+      { key: 'VolumeType', label: 'Type' }
+    ];
+    const telCols = VOL_TELEMETRY_DEFS.filter(c => this.selectedTelemetryCols.has(c.key));
+    const cpCols  = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
+    return { baseCols, telCols, cpCols, allCols: [...baseCols, ...telCols, ...cpCols] };
+  },
+
+  exportCsv() {
+    if (!this.visibleRows || this.visibleRows.length === 0) {
+      alert('No visible volume rows to export.');
+      return;
+    }
+
+    const { allCols } = this.getVisibleColumnDefs();
+    const headers = allCols.map(c => c.label);
+    const telMap  = new Map(VOL_TELEMETRY_DEFS.map(c => [c.key, c]));
+
+    const csvRows = this.visibleRows.map(r => allCols.map(c => {
+      const tel = telMap.get(c.key);
+      if (tel) {
+        if (tel.type === 'capbar') {
+          const sz  = Number(r.VolumeSize || 0);
+          const pct = (r.VolumePercentUsed === null || r.VolumePercentUsed === undefined) ? null : Number(r.VolumePercentUsed);
+          if (sz <= 0 || pct === null) return 'N/A';
+          return `${pct.toFixed(1)}% (${this.fmtBytes(r.VolumeSpaceUsed)} / ${this.fmtBytes(sz)})`;
+        }
+        if (tel.type === 'bytes') return Number(r.VolumeSize || 0) > 0 ? this.fmtBytes(r[tel.key]) : '';
+        if (tel.type === 'age')   return this.formatAge(r.SyncAgeMinutes);
+        if (tel.type === 'flags') return asArray(r.AuditFlags).join(' | ');
+        if (tel.type === 'poll')  return r.StatCollection ? `${r.StatCollection}m` : '15m';
+        return r[tel.key] ?? '';
+      }
+      return this.getDisplayCellValue(r, c.key);
+    }));
+
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    SwHubExport.downloadCsv(`swhub-volumes-${stamp}.csv`, headers, csvRows);
+    SwHubUI.log(`Exported ${csvRows.length} volume row(s) to CSV${SwHubCloak.enabled ? ' (Cloak-masked)' : ''}.`, 'ok');
+  },
+
   updateSelectionBadges() {
     const count      = this.selectedVolIds.size;
     const graphBtn   = document.getElementById('btn-vol-graph-selected');
@@ -726,12 +894,9 @@ const VolumeUI = {
     this.renderTable();
   },
 
-  handleCheckClick(e, idx, volumeId) {
-    e.stopPropagation();
+  applySelectionChange(idx, volumeId, targetState, isShift) {
     const id = Number(volumeId);
-    const targetState = e.target.checked;
-
-    if (e.shiftKey && this.lastClickedIdx !== null) {
+    if (isShift && this.lastClickedIdx !== null) {
       const start = Math.min(this.lastClickedIdx, idx);
       const end   = Math.max(this.lastClickedIdx, idx);
       for (let i = start; i <= end; i++) {
@@ -749,7 +914,19 @@ const VolumeUI = {
     this.lastClickedIdx = idx;
     this.renderTable();
   },
-  // #endregion 04. SEARCH EXECUTION & SELECTION
+
+  handleCheckClick(e, idx, volumeId) {
+    e.stopPropagation();
+    this.applySelectionChange(idx, volumeId, e.target.checked, e.shiftKey);
+  },
+
+  handleRowClick(e, idx, volumeId) {
+    if (e.target.closest('button, input, a, select, label')) return;
+    const id = Number(volumeId);
+    const nextState = !this.selectedVolIds.has(id);
+    this.applySelectionChange(idx, id, nextState, e.shiftKey);
+  },
+  // #endregion 04. SEARCH EXECUTION, SELECTION & CSV EXPORT
 
   // #region 05. POLLING-AWARE VOLUME HISTORY GRAPHING
   async fetchVolumeMetrics(ids) {
@@ -801,11 +978,15 @@ const VolumeUI = {
         slot.innerHTML = '<div class="swhub-chart-empty">No history returned for this volume.</div>';
         return;
       }
-      window.SwHubCharts.renderChart(slot, items[0], {
+      const it = items[0];
+      const dispNode = SwHubCloak.maskNode(it.node);
+      const dispCap  = SwHubCloak.maskVolumeCaption(it.caption);
+      window.SwHubCharts.renderChart(slot, it, {
         metric:  this.graphMetric,
         minutes: this.graphMinutes,
         fitMode: this.graphFitMode,
-        height:  230
+        height:  230,
+        title:   `${dispNode} - ${dispCap}`
       });
     } catch (err) {
       slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
@@ -855,11 +1036,14 @@ const VolumeUI = {
       items.forEach(it => {
         const target = document.getElementById(`vol-grid-chart-${it.volumeId}`);
         if (target) {
+          const dispNode = SwHubCloak.maskNode(it.node);
+          const dispCap  = SwHubCloak.maskVolumeCaption(it.caption);
           window.SwHubCharts.renderChart(target, it, {
             metric:  this.graphMetric,
             minutes: this.graphMinutes,
             fitMode: this.graphFitMode,
-            height:  215
+            height:  215,
+            title:   `${dispNode} - ${dispCap}`
           });
         }
       });
@@ -967,7 +1151,6 @@ const VolumeUI = {
       this.renderCleanupPanel();
       SwHubUI.log(`Volume removal committed: ${data.removedCount} removed, ${data.failedCount} failed.`, data.failedCount > 0 ? 'warn' : 'ok');
 
-      // Drop successfully removed VolumeIDs from the current table cache
       const removedIds = new Set(asArray(data.results).filter(r => r.ActionStatus === 'REMOVED').map(r => Number(r.VolumeID)));
       if (removedIds.size > 0) {
         this.rows = this.rows.filter(r => !removedIds.has(Number(r.VolumeID)));
@@ -1147,16 +1330,7 @@ const VolumeUI = {
 
     const q = (document.getElementById('vol-table-filter')?.value || '').trim().toLowerCase();
 
-    const baseCols = [
-      { key: 'StatusText', label: 'Status' },
-      { key: 'Node',       label: 'Node' },
-      { key: 'IPAddress',  label: 'IP Address' },
-      { key: 'Caption',    label: 'Volume Caption' },
-      { key: 'VolumeType', label: 'Type' }
-    ];
-    const telCols = VOL_TELEMETRY_DEFS.filter(c => this.selectedTelemetryCols.has(c.key));
-    const cpCols  = this.includedCpFields.map(f => ({ key: `CP:${f}`, label: f, isCp: true }));
-    const allCols = [...baseCols, ...telCols, ...cpCols];
+    const { telCols, allCols } = this.getVisibleColumnDefs();
     const totalColSpan = allCols.length + 2;
 
     thead.innerHTML = '<tr>' +
@@ -1209,7 +1383,7 @@ const VolumeUI = {
       }).join('');
 
       html += `
-        <tr class="${isSel ? 'row-selected' : ''}">
+        <tr class="${isSel ? 'row-selected' : ''}" onclick="VolumeUI.handleRowClick(event, ${idx}, ${id})">
           <td class="col-check">
             <input type="checkbox" ${isSel ? 'checked' : ''} onclick="VolumeUI.handleCheckClick(event, ${idx}, ${id})" />
           </td>

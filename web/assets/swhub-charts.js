@@ -2,20 +2,23 @@
 // web/assets/swhub-charts.js
 // "Enhance. Stop. Move in. Pull out." - Zero-dependency SVG Chart Engine.
 // Handles polling-cycle (StatCollection) normalization, hover tooltips,
-// series toggles, combined bandwidth rollup, single PNG & stitched Grid PNG export.
+// synchronized drag-to-zoom, series toggles, combined bandwidth rollup,
+// and single / stitched Grid PNG export.
 // ============================================================================
 
 // #region 01. METRIC DEFINITIONS & FORMATTERS
 window.SwHubCharts = (() => {
+  let clipCounter = 0;
+
   const METRIC_DEFS = {
     bandwidth: {
       label: 'Bandwidth',
       unitType: 'bits',
       series: [
-        { key: 'inAvg',  idx: 1, name: 'In Avg',  color: '#0073AE', area: true,  dash: false, agg: 'avg' },
-        { key: 'outAvg', idx: 2, name: 'Out Avg', color: '#F99D1C', area: true,  dash: false, agg: 'avg' },
-        { key: 'inMax',  idx: 3, name: 'In Max',  color: '#0369A1', area: false, dash: true,  agg: 'max' },
-        { key: 'outMax', idx: 4, name: 'Out Max', color: '#C2410C', area: false, dash: true,  agg: 'max' }
+        { key: 'inMax',  idx: 3, name: 'In Max',  color: '#0073AE', area: true,  dash: false, agg: 'max' },
+        { key: 'outMax', idx: 4, name: 'Out Max', color: '#F99D1C', area: true,  dash: false, agg: 'max' },
+        { key: 'inAvg',  idx: 1, name: 'In Avg',  color: '#0369A1', area: false, dash: true,  agg: 'avg' },
+        { key: 'outAvg', idx: 2, name: 'Out Avg', color: '#C2410C', area: false, dash: true,  agg: 'avg' }
       ]
     },
     utilization: {
@@ -249,7 +252,7 @@ window.SwHubCharts = (() => {
     return {
       interfaceId: 'combined',
       node: `Combined Total (${interfaces.length} interfaces)`,
-      caption: `Aligned to ${bucketMin}-min shared buckets (interface averages summed)`,
+      caption: `Aligned to ${bucketMin}-min shared buckets (peaks & averages summed)`,
       statCollection: bucketMin,
       points: pts
     };
@@ -267,7 +270,7 @@ window.SwHubCharts = (() => {
       clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       clone.setAttribute('width', String(svgW));
       clone.setAttribute('height', String(svgH));
-      clone.querySelectorAll('.swhub-crosshair, .swhub-hit').forEach(n => n.remove());
+      clone.querySelectorAll('.swhub-crosshair, .swhub-hit, .swhub-zoom-rect').forEach(n => n.remove());
 
       const xml     = new XMLSerializer().serializeToString(clone);
       const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
@@ -410,7 +413,6 @@ window.SwHubCharts = (() => {
     const ctx = canvas.getContext('2d');
     ctx.scale(scale, scale);
 
-    // Outer background & dark SolarWinds-inspired header band
     ctx.fillStyle = '#f2f4f7';
     ctx.fillRect(0, 0, totalW, totalH);
     ctx.fillStyle = '#222931';
@@ -487,7 +489,28 @@ window.SwHubCharts = (() => {
   }
   // #endregion 03. SINGLE & STITCHED GRID PNG EXPORT HELPERS
 
-  // #region 04. SVG RENDERER & INTERACTIVE TOOLTIP
+  // #region 04. SVG RENDERER, HOVER TOOLTIP & SYNCHRONIZED DRAG-TO-ZOOM
+  function sliceRowsForZoom(allRows, zoomRange) {
+    if (!zoomRange || zoomRange.minTs == null || zoomRange.maxTs == null || allRows.length === 0) {
+      return allRows;
+    }
+    const minT = zoomRange.minTs;
+    const maxT = zoomRange.maxTs;
+    let firstIdx = -1;
+    let lastIdx  = -1;
+
+    for (let i = 0; i < allRows.length; i++) {
+      const ts = allRows[i][0];
+      if (ts >= minT && firstIdx === -1) firstIdx = i;
+      if (ts <= maxT) lastIdx = i;
+    }
+
+    if (firstIdx === -1 && lastIdx === -1) return [];
+    const start = Math.max(0, (firstIdx === -1 ? 0 : firstIdx) - 1);
+    const end   = Math.min(allRows.length - 1, (lastIdx === -1 ? allRows.length - 1 : lastIdx) + 1);
+    return allRows.slice(start, end + 1);
+  }
+
   function renderChart(container, entityData, opts = {}) {
     const metricKey = opts.metric || 'bandwidth';
     const minutes   = Number(opts.minutes) || 4320;
@@ -495,36 +518,62 @@ window.SwHubCharts = (() => {
     const height    = Number(opts.height) || 235;
     const metricDef = METRIC_DEFS[metricKey] || METRIC_DEFS.bandwidth;
 
-    const norm = normalizeSeriesPoints(entityData.points, metricDef, entityData.statCollection, fitMode);
-    const rows = norm.rows;
+    let activeZoom = (opts.zoomRange && opts.zoomRange.minTs != null && opts.zoomRange.maxTs != null)
+      ? { minTs: Number(opts.zoomRange.minTs), maxTs: Number(opts.zoomRange.maxTs) }
+      : null;
+
+    const norm    = normalizeSeriesPoints(entityData.points, metricDef, entityData.statCollection, fitMode);
+    const allRows = norm.rows;
     const hiddenKeys = new Set();
 
     container.innerHTML = '';
     const wrap = document.createElement('div');
     wrap.className = 'swhub-chart-wrap';
 
-    const pollPlain = `Poll: ${entityData.statCollection || 9}m | Fit: ${norm.modeLabel} | ${rows.length} pt(s)`;
+    const pollPlain = `Poll: ${entityData.statCollection || 9}m | Fit: ${norm.modeLabel} | ${allRows.length} pt(s)`;
     const pollBadge = `Poll: ${entityData.statCollection || 9}m &bull; Fit: ${norm.modeLabel}`;
     const header = document.createElement('div');
     header.className = 'swhub-chart-meta';
     header.innerHTML = `
       <span class="swhub-chart-pill">${pollBadge}</span>
-      <span class="swhub-chart-pill">${rows.length} pt(s)</span>
+      <span class="swhub-chart-pill swhub-pt-pill">${allRows.length} pt(s)</span>
+      <span class="swhub-chart-pill swhub-zoom-pill hidden">Zoomed (Drag to refine / Dbl-Click reset)</span>
       <span class="swhub-chart-stats"></span>
+      <button type="button" class="sw-btn-mini swhub-chart-zoom-reset hidden" title="Reset timeframe zoom across all charts">Reset Zoom</button>
       <button type="button" class="sw-btn-mini swhub-chart-png-btn" title="Download this chart as a PNG image">PNG</button>
     `;
     wrap.appendChild(header);
 
+    const resetBtn = header.querySelector('.swhub-chart-zoom-reset');
+    const zoomPill = header.querySelector('.swhub-zoom-pill');
+    const ptPill   = header.querySelector('.swhub-pt-pill');
+
+    const applyZoom = (nextRange) => {
+      if (typeof opts.onZoomChange === 'function') {
+        opts.onZoomChange(nextRange);
+      } else {
+        activeZoom = nextRange;
+        drawSvg();
+      }
+    };
+
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => applyZoom(null));
+    }
+
     const pngBtn = header.querySelector('.swhub-chart-png-btn');
     if (pngBtn) {
       pngBtn.addEventListener('click', () => {
-        if (rows.length === 0) return;
+        if (allRows.length === 0) return;
         const rawTitle = opts.title || `${entityData.node || ''} - ${entityData.caption || metricDef.label}`;
         const safeTitle = (window.SwHubCloak && window.SwHubCloak.enabled)
           ? window.SwHubCloak.maskFreeText(rawTitle)
           : rawTitle;
         const statsText = header.querySelector('.swhub-chart-stats')?.textContent || '';
-        exportChartPng(wrap, safeTitle, pollPlain, statsText, metricDef, hiddenKeys);
+        const zoomTag   = activeZoom
+          ? `${formatTooltipTime(activeZoom.minTs)} -> ${formatTooltipTime(activeZoom.maxTs)}`
+          : '';
+        exportChartPng(wrap, safeTitle, [pollPlain, zoomTag].filter(Boolean).join(' | '), statsText, metricDef, hiddenKeys);
       });
     }
 
@@ -554,7 +603,12 @@ window.SwHubCharts = (() => {
     container.appendChild(wrap);
 
     function drawSvg() {
-      if (rows.length === 0) {
+      const rows = activeZoom ? sliceRowsForZoom(allRows, activeZoom) : allRows;
+      if (resetBtn) resetBtn.classList.toggle('hidden', !activeZoom);
+      if (zoomPill) zoomPill.classList.toggle('hidden', !activeZoom);
+      if (ptPill)   ptPill.textContent = `${rows.length} pt(s)`;
+
+      if (allRows.length === 0) {
         stage.innerHTML = '<div class="swhub-chart-empty">No polling data returned for this timeframe.</div>';
         return;
       }
@@ -566,9 +620,10 @@ window.SwHubCharts = (() => {
       const plotW = W - pad.left - pad.right;
       const plotH = H - pad.top - pad.bottom;
 
-      const minX = rows[0][0];
-      const maxX = rows[rows.length - 1][0];
+      const minX = activeZoom ? activeZoom.minTs : allRows[0][0];
+      const maxX = activeZoom ? activeZoom.maxTs : allRows[allRows.length - 1][0];
       const spanX = Math.max(maxX - minX, 60000);
+      const activeSpanMins = Math.max(1, Math.round(spanX / 60000));
 
       let maxY = 0;
       let peakPrimary = 0;
@@ -576,6 +631,7 @@ window.SwHubCharts = (() => {
       let cntPrimary  = 0;
 
       for (const r of rows) {
+        if (activeZoom && (r[0] < minX || r[0] > maxX)) continue;
         for (const s of activeSeries) {
           const v = r[s.idx];
           if (v !== null && v !== undefined && !isNaN(v)) {
@@ -590,11 +646,24 @@ window.SwHubCharts = (() => {
         }
       }
 
+      if (maxY === 0 && rows.length > 0) {
+        for (const r of rows) {
+          for (const s of activeSeries) {
+            const v = r[s.idx];
+            if (v !== null && v !== undefined && !isNaN(v) && v > maxY) maxY = v;
+          }
+        }
+      }
+
       const statsEl = header.querySelector('.swhub-chart-stats');
-      if (statsEl && cntPrimary > 0) {
-        const avgStr  = formatValue(sumPrimary / cntPrimary, metricDef.unitType);
-        const peakStr = formatValue(peakPrimary, metricDef.unitType);
-        statsEl.textContent = `${metricDef.series[0].name} Avg: ${avgStr} | Peak: ${peakStr}`;
+      if (statsEl) {
+        if (cntPrimary > 0) {
+          const avgStr  = formatValue(sumPrimary / cntPrimary, metricDef.unitType);
+          const peakStr = formatValue(peakPrimary, metricDef.unitType);
+          statsEl.textContent = `${metricDef.series[0].name} Avg: ${avgStr} | Peak: ${peakStr}`;
+        } else {
+          statsEl.textContent = activeZoom ? 'No samples inside zoomed slice' : '';
+        }
       }
 
       if (metricDef.unitType === 'pct') {
@@ -610,8 +679,12 @@ window.SwHubCharts = (() => {
         ? Number.POSITIVE_INFINITY
         : Math.max(norm.effectiveCadenceMin * 2.5, 15) * 60000;
 
+      clipCounter += 1;
+      const clipId = `swhub-clip-${clipCounter}`;
+
       let svgParts = [];
       svgParts.push(`<svg class="swhub-svg" viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none">`);
+      svgParts.push(`<defs><clipPath id="${clipId}"><rect x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" /></clipPath></defs>`);
 
       const yTicks = 4;
       for (let i = 0; i <= yTicks; i++) {
@@ -626,9 +699,10 @@ window.SwHubCharts = (() => {
         const ts = minX + (spanX / xTicks) * i;
         const x  = xScale(ts).toFixed(1);
         svgParts.push(`<line x1="${x}" y1="${pad.top}" x2="${x}" y2="${pad.top + plotH}" stroke="#f1f5f9" stroke-width="1" />`);
-        svgParts.push(`<text x="${x}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${formatTimeAxis(ts, minutes)}</text>`);
+        svgParts.push(`<text x="${x}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${formatTimeAxis(ts, activeZoom ? activeSpanMins : minutes)}</text>`);
       }
 
+      svgParts.push(`<g clip-path="url(#${clipId})">`);
       for (const s of activeSeries) {
         const segments = [];
         let seg = [];
@@ -664,20 +738,83 @@ window.SwHubCharts = (() => {
           svgParts.push(`<path d="${lineD}" fill="none" stroke="${s.color}" stroke-width="${s.dash ? '1.4' : '2'}"${dashAttr} stroke-linejoin="round" />`);
         }
       }
+      svgParts.push(`</g>`);
 
+      svgParts.push(`<rect class="swhub-zoom-rect" x="${pad.left}" y="${pad.top}" width="0" height="${plotH}" fill="rgba(0, 115, 174, 0.16)" stroke="#0073ae" stroke-width="1" style="display:none;pointer-events:none;" />`);
       svgParts.push(`<line class="swhub-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" style="display:none;" />`);
       svgParts.push(`<rect class="swhub-hit" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;" />`);
       svgParts.push(`</svg>`);
 
       stage.innerHTML = svgParts.join('');
 
-      const svgEl = stage.querySelector('svg');
-      const hitEl = stage.querySelector('.swhub-hit');
-      const cross = stage.querySelector('.swhub-crosshair');
+      const svgEl    = stage.querySelector('svg');
+      const hitEl    = stage.querySelector('.swhub-hit');
+      const cross    = stage.querySelector('.swhub-crosshair');
+      const zoomRect = stage.querySelector('.swhub-zoom-rect');
+
+      let dragging   = false;
+      let dragStartX = 0;
+
+      const clientXToSvgX = (clientX) => {
+        const rect = svgEl.getBoundingClientRect();
+        const raw  = ((clientX - rect.left) / rect.width) * W;
+        return Math.max(pad.left, Math.min(pad.left + plotW, raw));
+      };
+
+      hitEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || rows.length === 0) return;
+        e.preventDefault();
+        dragging   = true;
+        dragStartX = clientXToSvgX(e.clientX);
+        cross.style.display = 'none';
+        tip.classList.add('hidden');
+        zoomRect.setAttribute('x', dragStartX.toFixed(1));
+        zoomRect.setAttribute('width', '0');
+        zoomRect.style.display = 'block';
+
+        const onWinMove = (me) => {
+          if (!dragging) return;
+          const curX = clientXToSvgX(me.clientX);
+          const rx   = Math.min(dragStartX, curX);
+          const rw   = Math.abs(curX - dragStartX);
+          zoomRect.setAttribute('x', rx.toFixed(1));
+          zoomRect.setAttribute('width', rw.toFixed(1));
+        };
+
+        const onWinUp = (ue) => {
+          window.removeEventListener('mousemove', onWinMove);
+          window.removeEventListener('mouseup', onWinUp);
+          if (!dragging) return;
+          dragging = false;
+          zoomRect.style.display = 'none';
+
+          const endX = clientXToSvgX(ue.clientX);
+          const x1   = Math.min(dragStartX, endX);
+          const x2   = Math.max(dragStartX, endX);
+          if ((x2 - x1) >= 8) {
+            let t1 = minX + ((x1 - pad.left) / plotW) * spanX;
+            let t2 = minX + ((x2 - pad.left) / plotW) * spanX;
+            if ((t2 - t1) < 60000) {
+              const mid = (t1 + t2) / 2;
+              t1 = mid - 30000;
+              t2 = mid + 30000;
+            }
+            applyZoom({ minTs: Math.round(t1), maxTs: Math.round(t2) });
+          }
+        };
+
+        window.addEventListener('mousemove', onWinMove);
+        window.addEventListener('mouseup', onWinUp);
+      });
+
+      hitEl.addEventListener('dblclick', () => {
+        if (activeZoom) applyZoom(null);
+      });
 
       hitEl.addEventListener('mousemove', (e) => {
+        if (dragging || rows.length === 0) return;
         const rect = svgEl.getBoundingClientRect();
-        const relX = ((e.clientX - rect.left) / rect.width) * W;
+        const relX = clientXToSvgX(e.clientX);
         const targetTs = minX + ((relX - pad.left) / plotW) * spanX;
 
         let lo = 0, hi = rows.length - 1;
@@ -689,6 +826,11 @@ window.SwHubCharts = (() => {
         if (lo > 0 && Math.abs(rows[lo - 1][0] - targetTs) < Math.abs(rows[lo][0] - targetTs)) lo--;
         const pt = rows[lo];
         const cx = xScale(pt[0]);
+        if (cx < pad.left || cx > pad.left + plotW) {
+          cross.style.display = 'none';
+          tip.classList.add('hidden');
+          return;
+        }
 
         cross.setAttribute('x1', cx.toFixed(1));
         cross.setAttribute('x2', cx.toFixed(1));
@@ -710,14 +852,16 @@ window.SwHubCharts = (() => {
       });
 
       hitEl.addEventListener('mouseleave', () => {
-        cross.style.display = 'none';
-        tip.classList.add('hidden');
+        if (!dragging) {
+          cross.style.display = 'none';
+          tip.classList.add('hidden');
+        }
       });
     }
 
     drawSvg();
   }
-  // #endregion 04. SVG RENDERER & INTERACTIVE TOOLTIP
+  // #endregion 04. SVG RENDERER, HOVER TOOLTIP & SYNCHRONIZED DRAG-TO-ZOOM
 
   return { METRIC_DEFS, renderChart, buildCombinedBandwidth, exportGridPng, formatValue, fmtBytes };
 })();

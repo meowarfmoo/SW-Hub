@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (v0.6.2 - Multi-Server Auth).
+# Zero-dependency PowerShell HTTP server for SW-Hub (v0.6.3 - StatCollection).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -353,7 +353,7 @@ function Get-SwHubModules {
     if (-not (Test-Path $ModulesRoot)) { return @() }
 
     $defaultReqs = @{
-        "search-interfaces"     = "ReadOnly"
+        "search-interfaces"     = "AllowNodeManagement"
         "discover-upinterfaces" = "AllowNodeManagement"
         "search-volumes"        = "AllowNodeManagement"
         "manage-orionviews"     = "AllowAdmin"
@@ -653,6 +653,7 @@ function Invoke-SearchInterfacesQuery {
 
     $conn = Get-SwHubActiveSwis
     $invokeArgs = @{
+        Action         = "Search"
         SwisConnection = $conn.Swis
         PassThru       = $true
         MaxRows        = if ($Body -and $Body.maxRows) { [int]$Body.maxRows } else { 250 }
@@ -680,6 +681,56 @@ function Invoke-SearchInterfacesQuery {
         includedCpFields = @($res.IncludedCpFields)
         elapsedMs        = [int]$sw.ElapsedMilliseconds
         results          = @($res.Results)
+    }
+}
+
+function Invoke-SetInterfaceStatCollection {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Interfaces\Search-Interfaces.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $rawIds = if ($Body -and $Body.interfaceIds) { @($Body.interfaceIds) } else { @() }
+    $ids    = @($rawIds | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+    if ($ids.Count -eq 0) {
+        return @{ ok = $false; error = "Select at least one interface first." }
+    }
+
+    $mins = if ($Body -and $null -ne $Body.statCollectionMinutes) { [int]$Body.statCollectionMinutes } else { 0 }
+    if ($mins -lt 1 -or $mins -gt 1440) {
+        return @{ ok = $false; error = "StatCollection interval must be between 1 and 1440 minutes." }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $invokeArgs = @{
+        Action                = "SetStatCollection"
+        InterfaceIds          = $ids
+        StatCollectionMinutes = $mins
+        SwisConnection        = $conn.Swis
+        PassThru              = $true
+    }
+    if ($Body -and $Body.commit -eq $true) {
+        $invokeArgs.Commit = $true
+    }
+
+    $sw  = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok                    = $true
+        server                = $conn.TargetServer
+        action                = $res.Action
+        mode                  = $res.Mode
+        statCollectionMinutes = [int]$res.StatCollectionMinutes
+        requested             = [int]$res.Requested
+        matched               = [int]$res.Matched
+        updatedCount          = [int]$res.UpdatedCount
+        failedCount           = [int]$res.FailedCount
+        elapsedMs             = [int]$sw.ElapsedMilliseconds
+        results               = @($res.Results)
     }
 }
 #endregion 03B. CUSTOM PROPERTIES (READ LAYER) & INTERFACE SEARCH (M3A)
@@ -1271,6 +1322,12 @@ function Invoke-RequestRouter {
             return
         }
 
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/stat-collection") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-SetInterfaceStatCollection -Body $body)
+            return
+        }
+
         if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/metrics") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-GetInterfaceMetrics -Body $body)
@@ -1387,7 +1444,7 @@ try {
     $listener.Start()
     Write-Host ""
     Write-Host "=================================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.6.2)" -ForegroundColor Yellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.6.3)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray

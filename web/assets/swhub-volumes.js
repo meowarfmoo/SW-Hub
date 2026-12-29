@@ -2,7 +2,7 @@
 // web/assets/swhub-volumes.js
 // "We're gonna need a bigger disk... or fewer orphaned mount points."
 // Controller for Volume Explorer & Audit: capacity bars, stale/orphaned mount
-// presets, Volume Custom Property filters, polling-aware SVG history charts,
+// presets, Volume Custom Property filters, synchronized zoom SVG history charts,
 // Saved Presets, CSV/PNG Exports, and Dry-Run-first volume cleanup.
 // ============================================================================
 
@@ -54,6 +54,7 @@ const VolumeUI = {
   graphMinutes: 4320,
   graphMetric: 'volUtil',
   graphFitMode: 'auto',
+  graphZoomRange: null,
   metricCache: new Map(),
 
   cleanupPreview: null,
@@ -291,6 +292,7 @@ const VolumeUI = {
               <span class="ifs-grid-sub" id="vol-grid-sub"></span>
             </div>
             <div class="panel-header-right">
+              <button type="button" id="btn-vol-grid-reset-zoom" class="sw-btn sw-btn-secondary hidden" onclick="VolumeUI.setGraphZoom(null)">Reset Zoom</button>
               <button type="button" class="sw-btn sw-btn-secondary" onclick="VolumeUI.exportGridPng()" title="Stitch all visible Graph Grid charts into one PNG download">Export Grid PNG</button>
               <button type="button" class="sw-btn sw-btn-secondary" onclick="VolumeUI.closeGraphGrid()">Close Graph Grid</button>
             </div>
@@ -701,6 +703,7 @@ const VolumeUI = {
     this.rows = [];
     this.selectedVolIds.clear();
     this.expandedVolIds.clear();
+    this.graphZoomRange = null;
     this.cleanupPreview = null;
     this.closeGraphGrid();
     this.closeCleanupPanel();
@@ -747,6 +750,7 @@ const VolumeUI = {
       this.selectedVolIds.clear();
       this.expandedVolIds.clear();
       this.lastClickedIdx = null;
+      this.graphZoomRange = null;
       this.cleanupPreview = null;
       this.closeGraphGrid();
       this.closeCleanupPanel();
@@ -851,7 +855,7 @@ const VolumeUI = {
 
     if (graphBtn) {
       graphBtn.disabled = (count === 0);
-      graphBtn.textContent = `Graph Selected (${Math.min(count, 25)})`;
+      graphBtn.textContent = count > 25 ? `Graph Selected (25 of ${count})` : `Graph Selected (${count})`;
     }
     if (previewBtn) {
       previewBtn.disabled = (count === 0);
@@ -931,7 +935,7 @@ const VolumeUI = {
   },
   // #endregion 04. SEARCH EXECUTION, SELECTION & CSV EXPORT
 
-  // #region 05. POLLING-AWARE VOLUME HISTORY GRAPHING
+  // #region 05. POLLING-AWARE VOLUME HISTORY GRAPHING & SYNCHRONIZED ZOOM
   async fetchVolumeMetrics(ids) {
     const metric  = this.graphMetric;
     const minutes = this.graphMinutes;
@@ -955,6 +959,13 @@ const VolumeUI = {
     }
 
     return ids.map(id => this.metricCache.get(`${id}:${metric}:${minutes}`)).filter(Boolean);
+  },
+
+  async setGraphZoom(zoomRange) {
+    this.graphZoomRange = zoomRange;
+    const resetBtn = document.getElementById('btn-vol-grid-reset-zoom');
+    if (resetBtn) resetBtn.classList.toggle('hidden', !zoomRange);
+    await this.rerenderOpenGraphs();
   },
 
   async toggleInlineGraph(volumeId) {
@@ -985,11 +996,13 @@ const VolumeUI = {
       const dispNode = SwHubCloak.maskNode(it.node);
       const dispCap  = SwHubCloak.maskVolumeCaption(it.caption);
       window.SwHubCharts.renderChart(slot, it, {
-        metric:  this.graphMetric,
-        minutes: this.graphMinutes,
-        fitMode: this.graphFitMode,
-        height:  230,
-        title:   `${dispNode} - ${dispCap}`
+        metric:       this.graphMetric,
+        minutes:      this.graphMinutes,
+        fitMode:      this.graphFitMode,
+        zoomRange:    this.graphZoomRange,
+        onZoomChange: (range) => this.setGraphZoom(range),
+        height:       230,
+        title:        `${dispNode} - ${dispCap}`
       });
     } catch (err) {
       slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
@@ -1007,16 +1020,19 @@ const VolumeUI = {
     this.gridOpen = true;
     const panel     = document.getElementById('vol-graph-grid-panel');
     const cardsEl   = document.getElementById('vol-grid-cards');
+    const resetBtn  = document.getElementById('btn-vol-grid-reset-zoom');
     const metricDef = window.SwHubCharts.METRIC_DEFS[this.graphMetric];
 
+    if (resetBtn) resetBtn.classList.toggle('hidden', !this.graphZoomRange);
     panel.classList.remove('hidden');
     cardsEl.innerHTML = '<div class="swhub-chart-loading">Querying Orion.VolumeUsageHistory...</div>';
 
     try {
       const items = await this.fetchVolumeMetrics(ids);
       const tfStr = this.graphMinutes >= 1440 ? `${this.graphMinutes / 1440}d` : `${this.graphMinutes / 60}h`;
+      const zoomNote = this.graphZoomRange ? ' • Zoomed (Drag to refine / Reset Zoom)' : ' • Drag any chart to zoom';
       setTextIfExists('vol-grid-title', `Graph Grid - ${metricDef.label} (${items.length} shown)`);
-      setTextIfExists('vol-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}`);
+      setTextIfExists('vol-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}${zoomNote}`);
 
       if (items.length === 0) {
         cardsEl.innerHTML = '<div class="swhub-chart-empty">No volume history returned for the selected timeframe.</div>';
@@ -1042,11 +1058,13 @@ const VolumeUI = {
           const dispNode = SwHubCloak.maskNode(it.node);
           const dispCap  = SwHubCloak.maskVolumeCaption(it.caption);
           window.SwHubCharts.renderChart(target, it, {
-            metric:  this.graphMetric,
-            minutes: this.graphMinutes,
-            fitMode: this.graphFitMode,
-            height:  215,
-            title:   `${dispNode} - ${dispCap}`
+            metric:       this.graphMetric,
+            minutes:      this.graphMinutes,
+            fitMode:      this.graphFitMode,
+            zoomRange:    this.graphZoomRange,
+            onZoomChange: (range) => this.setGraphZoom(range),
+            height:       215,
+            title:        `${dispNode} - ${dispCap}`
           });
         }
       });
@@ -1072,8 +1090,9 @@ const VolumeUI = {
   },
 
   async onGraphOptionsChange() {
-    this.graphMetric  = document.getElementById('vol-graph-metric').value;
-    this.graphMinutes = Number(document.getElementById('vol-graph-minutes').value) || 4320;
+    this.graphMetric    = document.getElementById('vol-graph-metric').value;
+    this.graphMinutes   = Number(document.getElementById('vol-graph-minutes').value) || 4320;
+    this.graphZoomRange = null;
     await this.rerenderOpenGraphs();
   },
 
@@ -1090,7 +1109,7 @@ const VolumeUI = {
       await this.renderInlineChartSlot(id);
     }
   },
-  // #endregion 05. POLLING-AWARE VOLUME HISTORY GRAPHING
+  // #endregion 05. POLLING-AWARE VOLUME HISTORY GRAPHING & SYNCHRONIZED ZOOM
 
   // #region 06. DRY-RUN CLEANUP PREVIEW & COMMIT
   closeCleanupPanel() {
@@ -1346,14 +1365,6 @@ const VolumeUI = {
     const { telCols, allCols } = this.getVisibleColumnDefs();
     const totalColSpan = allCols.length + 2;
 
-    thead.innerHTML = '<tr>' +
-      `<th class="col-check"><input type="checkbox" id="vol-master-check" onchange="VolumeUI.toggleMasterCheck(this)" title="Select all visible volumes" /></th>` +
-      '<th style="width:74px;">Graph</th>' +
-      allCols.map(c => {
-        const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
-        return `<th class="${cls}" onclick="VolumeUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
-      }).join('') + '</tr>';
-
     let filtered = this.rows.filter(r => {
       if (!q) return true;
       return allCols.some(c => String(this.getDisplayCellValue(r, c.key)).toLowerCase().includes(q));
@@ -1368,6 +1379,21 @@ const VolumeUI = {
     });
 
     this.visibleRows = filtered;
+
+    const allVisibleSelected  = filtered.length > 0 && filtered.every(r => this.selectedVolIds.has(Number(r.VolumeID)));
+    const someVisibleSelected = !allVisibleSelected && filtered.some(r => this.selectedVolIds.has(Number(r.VolumeID)));
+
+    thead.innerHTML = '<tr>' +
+      `<th class="col-check"><input type="checkbox" id="vol-master-check" ${allVisibleSelected ? 'checked' : ''} onchange="VolumeUI.toggleMasterCheck(this)" title="Select or deselect all visible volumes" /></th>` +
+      '<th style="width:74px;">Graph</th>' +
+      allCols.map(c => {
+        const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
+        return `<th class="${cls}" onclick="VolumeUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
+      }).join('') + '</tr>';
+
+    const masterCheck = document.getElementById('vol-master-check');
+    if (masterCheck) masterCheck.indeterminate = someVisibleSelected;
+
     setTextIfExists('vol-count-badge', `${filtered.length} / ${this.rows.length} shown`);
     this.updateSelectionBadges();
 

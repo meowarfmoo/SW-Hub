@@ -1,10 +1,11 @@
 # ==============================================================================
 # core/SwHub.Core.psm1
 # "With great power comes great responsibility... and a ton of SNMP timeouts."
-# Shared SWIS engine, DPAPI vault, Boolean/range SWQL builder, and live CP reader.
+# Shared SWIS engine, per-server DPAPI vault, Boolean/range SWQL builder,
+# live CP reader, and logging.
 # ==============================================================================
 
-#region 01. CONFIGURATION & CONNECTION
+#region 01. CONFIGURATION, PER-SERVER VAULT & CONNECTION
 function Get-SwHubConfig {
     # Reading the sacred texts (settings.json) - don't cross the streams.
     param([string]$ConfigPath = "$PSScriptRoot\..\config\settings.json")
@@ -14,48 +15,186 @@ function Get-SwHubConfig {
     return Get-Content $ConfigPath -Raw | ConvertFrom-Json
 }
 
+function Get-SwHubVaultDir {
+    param([Parameter(Mandatory)] $Config)
+    if ($Config.CredentialPath -and -not [string]::IsNullOrWhiteSpace([string]$Config.CredentialPath)) {
+        $parent = Split-Path ([string]$Config.CredentialPath) -Parent
+        if (-not [string]::IsNullOrWhiteSpace($parent)) { return $parent }
+    }
+    return "C:\ProgramData\SwHub"
+}
+
+function Get-SwHubServerVaultPath {
+    param(
+        [Parameter(Mandatory)] [string]$Server,
+        [Parameter(Mandatory)] $Config,
+        [switch]$NoLegacyFallback
+    )
+
+    $vaultDir = Get-SwHubVaultDir -Config $Config
+    $safeHost = ($Server.Trim().ToLowerInvariant() -replace '[^a-z0-9._-]', '_')
+    $perHostPath = Join-Path $vaultDir "cred_${safeHost}.xml"
+
+    if ($NoLegacyFallback -or (Test-Path $perHostPath)) {
+        return $perHostPath
+    }
+
+    # Preserve seamless compatibility with single-server orion_cred.xml for the default server
+    if ($Config.OrionServer -and ($Server.Trim().ToLowerInvariant() -eq ([string]$Config.OrionServer).Trim().ToLowerInvariant())) {
+        if ($Config.CredentialPath -and (Test-Path ([string]$Config.CredentialPath))) {
+            return [string]$Config.CredentialPath
+        }
+    }
+
+    return $perHostPath
+}
+
+function Get-SwHubServerAuthMap {
+    param([Parameter(Mandatory)] $Config)
+
+    $vaultDir = Get-SwHubVaultDir -Config $Config
+    $authFile = Join-Path $vaultDir "server_auth.json"
+    $map = @{}
+
+    if (Test-Path $authFile) {
+        try {
+            $raw = Get-Content $authFile -Raw | ConvertFrom-Json
+            if ($raw) {
+                foreach ($prop in $raw.PSObject.Properties) {
+                    $k = ([string]$prop.Name).Trim().ToLowerInvariant()
+                    $v = ([string]$prop.Value).Trim()
+                    if ($k -and ($v -in @('Auto', 'Credential', 'Trusted', 'Certificate'))) {
+                        $map[$k] = $v
+                    }
+                }
+            }
+        } catch {
+            # Non-fatal: ignore malformed auth map
+        }
+    }
+
+    return $map
+}
+
+function Save-SwHubServerAuthType {
+    param(
+        [Parameter(Mandatory)] [string]$Server,
+        [ValidateSet('Auto', 'Credential', 'Trusted', 'Certificate')]
+        [Parameter(Mandatory)] [string]$AuthType,
+        [Parameter(Mandatory)] $Config
+    )
+
+    $vaultDir = Get-SwHubVaultDir -Config $Config
+    if (-not (Test-Path $vaultDir)) {
+        New-Item -ItemType Directory -Path $vaultDir -Force | Out-Null
+    }
+
+    $authFile = Join-Path $vaultDir "server_auth.json"
+    $map = Get-SwHubServerAuthMap -Config $Config
+    $key = $Server.Trim().ToLowerInvariant()
+
+    if ($AuthType -eq 'Auto') {
+        $map.Remove($key) | Out-Null
+    } else {
+        $map[$key] = $AuthType
+    }
+
+    $ordered = [ordered]@{}
+    foreach ($k in ($map.Keys | Sort-Object)) {
+        $ordered[$k] = $map[$k]
+    }
+    ($ordered | ConvertTo-Json -Depth 3) | Set-Content -Path $authFile -Encoding UTF8
+}
+
+function Save-SwHubServerCredential {
+    param(
+        [Parameter(Mandatory)] [string]$Server,
+        [Parameter(Mandatory)] [pscredential]$Credential,
+        [Parameter(Mandatory)] $Config
+    )
+
+    $vaultPath = Get-SwHubServerVaultPath -Server $Server -Config $Config -NoLegacyFallback
+    $vaultDir  = Split-Path $vaultPath -Parent
+    if (-not (Test-Path $vaultDir)) {
+        New-Item -ItemType Directory -Path $vaultDir -Force | Out-Null
+    }
+    $Credential | Export-Clixml -Path $vaultPath
+    return $vaultPath
+}
+
 function Connect-SwHub {
-    # Engaging warp drive to the Orion server. Supports Local (On-Server), Remote (Laptop), or Auto-detect.
+    # Engaging warp drive to the Orion server. Supports per-server DPAPI, Trusted, and Certificate auth.
     param(
         [string]$ConfigPath = "$PSScriptRoot\..\config\settings.json",
+        [string]$Server,
         [ValidateSet('Auto', 'Local', 'Remote')] [string]$Mode,
+        [ValidateSet('', 'Auto', 'Credential', 'Trusted', 'Certificate')] [string]$AuthType = '',
         [pscredential]$Credential,
+        [switch]$SaveCredential,
         [switch]$NonInteractive
     )
 
     Import-Module SwisPowerShell -ErrorAction Stop
     $cfg = Get-SwHubConfig -ConfigPath $ConfigPath
 
-    $activeMode = if ($Mode) { $Mode } elseif ($cfg.ConnectionMode) { $cfg.ConnectionMode } else { "Auto" }
+    $targetServer = if (-not [string]::IsNullOrWhiteSpace($Server)) { $Server.Trim() } else { [string]$cfg.OrionServer }
+    $activeMode   = if ($Mode) { $Mode } elseif ($cfg.ConnectionMode) { [string]$cfg.ConnectionMode } else { "Auto" }
 
     if ($activeMode -eq "Auto") {
         $isOrionBox = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
-        $activeMode = if ($isOrionBox) { "Local" } else { "Remote" }
+        $isLocalTarget = ($targetServer -in @("localhost", "127.0.0.1", $env:COMPUTERNAME))
+        $activeMode = if ($isOrionBox -and $isLocalTarget) { "Local" } elseif ($isOrionBox -and [string]::IsNullOrWhiteSpace($Server)) { "Local" } else { "Remote" }
     }
 
-    if ($activeMode -eq "Local") {
-        return Connect-Swis -Hostname "localhost" -Trusted
-    }
-
-    # --- REMOTE MODE ---
-    if (-not $Credential) {
-        if ($env:SWHUB_USER -and $env:SWHUB_PASS) {
-            $secPass    = ConvertTo-SecureString $env:SWHUB_PASS -AsPlainText -Force
-            $Credential = New-Object System.Management.Automation.PSCredential ($env:SWHUB_USER, $secPass)
-        } elseif (Test-Path $cfg.CredentialPath) {
-            $Credential = Import-Clixml -Path $cfg.CredentialPath
-        } elseif ($NonInteractive) {
-            throw "Remote mode requires credentials, and NonInteractive is set. No soup for you!"
+    $resolvedAuth = $AuthType
+    if ([string]::IsNullOrWhiteSpace($resolvedAuth) -or $resolvedAuth -eq 'Auto') {
+        $authMap = Get-SwHubServerAuthMap -Config $cfg
+        $srvKey  = $targetServer.ToLowerInvariant()
+        if ($authMap.ContainsKey($srvKey)) {
+            $resolvedAuth = $authMap[$srvKey]
+        } elseif ($activeMode -eq "Local") {
+            $resolvedAuth = "Trusted"
         } else {
-            Write-Host "No saved credential found. Prompting once to encrypt via DPAPI..." -ForegroundColor Yellow
-            $Credential = Get-Credential
-            $Credential | Export-Clixml -Path $cfg.CredentialPath
+            $resolvedAuth = "Credential"
         }
     }
 
-    return Connect-Swis -Hostname $cfg.OrionServer -Credential $Credential
+    if ($resolvedAuth -eq "Trusted") {
+        $connectHost = if ($activeMode -eq "Local" -and [string]::IsNullOrWhiteSpace($Server)) { "localhost" } else { $targetServer }
+        return Connect-Swis -Hostname $connectHost -Trusted
+    }
+
+    if ($resolvedAuth -eq "Certificate") {
+        $certParam = (Get-Command Connect-Swis).Parameters['Certificate']
+        if ($certParam -and $certParam.ParameterType -eq [System.Management.Automation.SwitchParameter]) {
+            return Connect-Swis -Hostname $targetServer -Certificate
+        }
+        return Connect-Swis -Hostname $targetServer -Certificate
+    }
+
+    # --- CREDENTIAL AUTH (PER-SERVER VAULT OR RAM SESSION) ---
+    if (-not $Credential) {
+        $vaultPath = Get-SwHubServerVaultPath -Server $targetServer -Config $cfg
+        if ($env:SWHUB_USER -and $env:SWHUB_PASS) {
+            $secPass    = ConvertTo-SecureString $env:SWHUB_PASS -AsPlainText -Force
+            $Credential = New-Object System.Management.Automation.PSCredential ($env:SWHUB_USER, $secPass)
+        } elseif (Test-Path $vaultPath) {
+            $Credential = Import-Clixml -Path $vaultPath
+        } elseif ($NonInteractive) {
+            throw "No vaulted or session credentials found for '$targetServer'. Enter credentials in the Connection modal (or select Trusted / Certificate auth)."
+        } else {
+            Write-Host "No saved credential found for '$targetServer'. Prompting once to encrypt via DPAPI..." -ForegroundColor Yellow
+            $Credential = Get-Credential
+            $savedAt = Save-SwHubServerCredential -Server $targetServer -Credential $Credential -Config $cfg
+            Write-Host "Saved DPAPI credential to $savedAt" -ForegroundColor Green
+        }
+    } elseif ($SaveCredential) {
+        [void](Save-SwHubServerCredential -Server $targetServer -Credential $Credential -Config $cfg)
+    }
+
+    return Connect-Swis -Hostname $targetServer -Credential $Credential
 }
-#endregion 01. CONFIGURATION & CONNECTION
+#endregion 01. CONFIGURATION, PER-SERVER VAULT & CONNECTION
 
 #region 02. SHARED ADVANCED SWQL FILTER PARSER
 function ConvertTo-SwqlFilterClause {
@@ -283,7 +422,6 @@ function Get-SwHubCustomProperties {
     $targetEntity = $entityMap[$Entity].TargetEntity
     $cpTable      = $entityMap[$Entity].CpTable
 
-    # 1. Pull live CP definitions using TargetEntity (standard Orion.CustomProperty column)
     $defs = @()
     try {
         $defs = @(Get-SwisData -SwisConnection $Swis -Query @"
@@ -293,7 +431,6 @@ WHERE TargetEntity = @target
 ORDER BY Field
 "@ -Parameters @{ target = $targetEntity })
     } catch {
-        # Fallback for older/alternate Orion schemas that expose [Table] instead of TargetEntity
         $defs = @(Get-SwisData -SwisConnection $Swis -Query @"
 SELECT Field, DataType, Description
 FROM Orion.CustomProperty
@@ -302,7 +439,6 @@ ORDER BY Field
 "@ -Parameters @{ tbl = $cpTable })
     }
 
-    # 2. Pull any predefined/restricted dropdown values from Orion.CustomPropertyValues
     $valsByField = @{}
     try {
         $vals = @(Get-SwisData -SwisConnection $Swis -Query @"
@@ -322,7 +458,7 @@ ORDER BY Field, Value
             }
         }
     } catch {
-        # Non-fatal: continue even if CustomPropertyValues has no restricted values or differs
+        # Non-fatal
     }
 
     $results = [System.Collections.Generic.List[object]]::new()
@@ -428,4 +564,4 @@ function Write-SwHubLog {
 }
 #endregion 05. LOGGING
 
-Export-ModuleMember -Function Get-SwHubConfig, Connect-SwHub, ConvertTo-SwqlFilterClause, Get-SwHubTargetNodes, Get-SwHubNodeLookups, Get-SwHubCustomProperties, Get-SwHubCustomPropertyValues, Write-SwHubLog
+Export-ModuleMember -Function Get-SwHubConfig, Get-SwHubServerVaultPath, Get-SwHubServerAuthMap, Save-SwHubServerAuthType, Save-SwHubServerCredential, Connect-SwHub, ConvertTo-SwqlFilterClause, Get-SwHubTargetNodes, Get-SwHubNodeLookups, Get-SwHubCustomProperties, Get-SwHubCustomPropertyValues, Write-SwHubLog

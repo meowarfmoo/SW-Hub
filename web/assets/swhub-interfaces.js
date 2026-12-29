@@ -2,8 +2,9 @@
 // web/assets/swhub-interfaces.js
 // "Look at all those blinking lights... half of them are probably 0 bps."
 // Controller for Interface Explorer & Graphs: live telemetry columns, dynamic
-// Interface Custom Property filters, polling-aware SVG charts, Graph Grid,
-// Saved Presets, CSV Export, and handoff straight into Interface Discovery.
+// Interface Custom Property filters, synchronized zoom SVG charts, Graph Grid,
+// Saved Presets, CSV/PNG Exports, inline/bulk StatCollection tuning, and
+// handoff straight into Interface Discovery.
 // ============================================================================
 
 // #region 01. TELEMETRY COLUMN DEFINITIONS & STATE
@@ -41,7 +42,7 @@ const IfSearchUI = {
   sortField: 'Node',
   sortAsc: true,
 
-  // Graphing & multi-select state (capped at 25 because nobody needs 400 simultaneous SVGs)
+  // Multi-select & synchronized graphing state
   selectedIfIds: new Set(),
   lastClickedIdx: null,
   expandedIfIds: new Set(),
@@ -49,11 +50,16 @@ const IfSearchUI = {
   graphMinutes: 4320,
   graphMetric: 'bandwidth',
   graphFitMode: 'auto',
+  graphZoomRange: null,
   hideFlatlinedGraphs: false,
   metricCache: new Map(),
+
+  // StatCollection (polling interval) inline + bulk Dry-Run state
+  inlineEditPollIfId: null,
+  statPreview: null,
   // #endregion 01. TELEMETRY COLUMN DEFINITIONS & STATE
 
-  // #region 02. GRAPH TOOLBAR, STATUS PILLS, PRESETS & COLUMN PICKERS
+  // #region 02. GRAPH TOOLBAR, STATCOLLECTION BAR, STATUS PILLS & PRESETS
   ensureGraphControls() {
     const panelBody = document.querySelector('#stage-search-interfaces .panel-body');
     if (panelBody && !document.getElementById('ifs-preset-bar')) {
@@ -122,6 +128,27 @@ const IfSearchUI = {
           Clear Selection
         </button>
       </div>
+      <div class="ifs-graph-bar-group ifs-stat-bulk-group">
+        <label class="ifs-graph-label" title="Target Orion.NPM.Interfaces.StatCollection interval in minutes (1-1440)">
+          Set Poll (min):
+          <input type="number" id="ifs-stat-mins" class="ifs-stat-input" min="1" max="1440" value="9" list="ifs-stat-presets" />
+          <datalist id="ifs-stat-presets">
+            <option value="1"></option>
+            <option value="5"></option>
+            <option value="7"></option>
+            <option value="9"></option>
+            <option value="15"></option>
+            <option value="30"></option>
+            <option value="60"></option>
+          </datalist>
+        </label>
+        <button type="button" id="btn-ifs-stat-preview" class="sw-btn sw-btn-secondary" disabled onclick="IfSearchUI.previewStatCollection()">
+          Preview Poll (0)
+        </button>
+        <button type="button" id="btn-ifs-stat-commit" class="sw-btn sw-btn-commit" disabled onclick="IfSearchUI.commitStatCollection()">
+          Apply Poll (0)
+        </button>
+      </div>
       <div class="ifs-graph-bar-group">
         <label class="ifs-graph-label">Metric:
           <select id="ifs-graph-metric" class="ifs-graph-select" onchange="IfSearchUI.onGraphOptionsChange()">
@@ -160,6 +187,10 @@ const IfSearchUI = {
       </div>
     `;
 
+    const statPanel = document.createElement('div');
+    statPanel.id = 'ifs-stat-panel';
+    statPanel.className = 'vol-cleanup-panel hidden';
+
     const gridPanel = document.createElement('div');
     gridPanel.id = 'ifs-graph-grid-panel';
     gridPanel.className = 'ifs-graph-grid-panel hidden';
@@ -169,13 +200,18 @@ const IfSearchUI = {
           <strong id="ifs-grid-title">Multi-Interface Graph Grid</strong>
           <span class="ifs-grid-sub" id="ifs-grid-sub"></span>
         </div>
-        <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
+        <div class="panel-header-right">
+          <button type="button" id="btn-ifs-grid-reset-zoom" class="sw-btn sw-btn-secondary hidden" onclick="IfSearchUI.setGraphZoom(null)">Reset Zoom</button>
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.exportGridPng()" title="Stitch all visible Graph Grid charts into one PNG download">Export Grid PNG</button>
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
+        </div>
       </div>
       <div id="ifs-grid-combined"></div>
       <div id="ifs-grid-cards" class="ifs-grid-cards"></div>
     `;
 
     tableWrap.parentNode.insertBefore(bar, tableWrap);
+    tableWrap.parentNode.insertBefore(statPanel, tableWrap);
     tableWrap.parentNode.insertBefore(gridPanel, tableWrap);
   },
 
@@ -214,14 +250,14 @@ const IfSearchUI = {
     if (!name || !name.trim()) return;
 
     const state = {
-      nodeCaptionLike:      SwHubCloak.getInputRealValue('ifs-node').trim(),
-      interfaceCaptionLike: SwHubCloak.getInputRealValue('ifs-caption').trim(),
-      vendor:               document.getElementById('ifs-vendor')?.value.trim() || '',
-      statusFilter:         document.getElementById('ifs-status')?.value || '',
-      maxRows:              document.getElementById('ifs-max')?.value || '250',
-      hideIdle:             !!document.getElementById('ifs-hide-idle')?.checked,
-      cpFilters:            this.cpFilters,
-      selectedCpCols:       Array.from(this.selectedCpCols),
+      nodeCaptionLike:       SwHubCloak.getInputRealValue('ifs-node').trim(),
+      interfaceCaptionLike:  SwHubCloak.getInputRealValue('ifs-caption').trim(),
+      vendor:                document.getElementById('ifs-vendor')?.value.trim() || '',
+      statusFilter:          document.getElementById('ifs-status')?.value || '',
+      maxRows:               document.getElementById('ifs-max')?.value || '250',
+      hideIdle:              !!document.getElementById('ifs-hide-idle')?.checked,
+      cpFilters:             this.cpFilters,
+      selectedCpCols:        Array.from(this.selectedCpCols),
       selectedTelemetryCols: Array.from(this.selectedTelemetryCols)
     };
 
@@ -338,7 +374,7 @@ const IfSearchUI = {
     this.renderTelemetryColumnPicker();
     this.renderTable();
   },
-  // #endregion 02. GRAPH TOOLBAR, STATUS PILLS, PRESETS & COLUMN PICKERS
+  // #endregion 02. GRAPH TOOLBAR, STATCOLLECTION BAR, STATUS PILLS & PRESETS
 
   // #region 03. LIVE INTERFACE CUSTOM PROPERTY SCHEMA & FILTER BUILDER
   async ensureSchemaLoaded() {
@@ -531,6 +567,9 @@ const IfSearchUI = {
     this.rows = [];
     this.selectedIfIds.clear();
     this.expandedIfIds.clear();
+    this.inlineEditPollIfId = null;
+    this.graphZoomRange = null;
+    this.closeStatPanel();
     this.closeGraphGrid();
     this.renderStatusPills();
     this.renderCpChips();
@@ -571,7 +610,10 @@ const IfSearchUI = {
       this.includedCpFields = asArray(data.includedCpFields);
       this.selectedIfIds.clear();
       this.expandedIfIds.clear();
+      this.inlineEditPollIfId = null;
       this.lastClickedIdx = null;
+      this.graphZoomRange = null;
+      this.closeStatPanel();
       this.closeGraphGrid();
 
       const srvName  = SwHubCloak.maskServer(data.server);
@@ -663,18 +705,34 @@ const IfSearchUI = {
   },
 
   updateGraphSelectionBadge() {
-    const graphBtn   = document.getElementById('btn-ifs-graph-selected');
-    const handoffBtn = document.getElementById('btn-ifs-send-disc');
-    const count      = this.selectedIfIds.size;
+    const graphBtn      = document.getElementById('btn-ifs-graph-selected');
+    const handoffBtn    = document.getElementById('btn-ifs-send-disc');
+    const statPrevBtn   = document.getElementById('btn-ifs-stat-preview');
+    const statCommitBtn = document.getElementById('btn-ifs-stat-commit');
+    const count         = this.selectedIfIds.size;
 
     if (graphBtn) {
       graphBtn.disabled = (count === 0);
-      graphBtn.textContent = `Graph Selected (${count})`;
+      graphBtn.textContent = count > 25 ? `Graph Selected (25 of ${count})` : `Graph Selected (${count})`;
     }
     if (handoffBtn) {
       const uniqueNodes = this.getSelectedUniqueNodes();
       handoffBtn.disabled = (uniqueNodes.length === 0);
       handoffBtn.textContent = `Send to Discovery (${uniqueNodes.length} node${uniqueNodes.length === 1 ? '' : 's'})`;
+    }
+    if (statPrevBtn) {
+      statPrevBtn.disabled = (count === 0);
+      statPrevBtn.textContent = `Preview Poll (${count})`;
+    }
+    if (statCommitBtn) {
+      statCommitBtn.textContent = `Apply Poll (${count})`;
+      if (SwHubCloak.enabled) {
+        statCommitBtn.disabled = true;
+        statCommitBtn.title = 'Locked while Cloak Mode is active (disable Cloak Mode to modify Orion)';
+      } else {
+        statCommitBtn.disabled = (count === 0);
+        statCommitBtn.title = 'Update StatCollection polling interval on selected interfaces (requires AllowNodeManagement)';
+      }
     }
   },
 
@@ -696,7 +754,7 @@ const IfSearchUI = {
 
   toggleMasterGraphCheck(el) {
     if (el.checked) {
-      this.visibleRows.slice(0, 25).forEach(r => this.selectedIfIds.add(Number(r.InterfaceID)));
+      this.visibleRows.forEach(r => this.selectedIfIds.add(Number(r.InterfaceID)));
     } else {
       this.visibleRows.forEach(r => this.selectedIfIds.delete(Number(r.InterfaceID)));
     }
@@ -736,7 +794,188 @@ const IfSearchUI = {
   },
   // #endregion 04. SEARCH EXECUTION, SELECTION, CSV EXPORT & HANDOFF
 
-  // #region 05. POLLING-AWARE METRICS & SVG GRAPHING
+  // #region 04B. INLINE & BULK STATCOLLECTION TUNING (DRY-RUN FIRST)
+  openInlineStatEdit(interfaceId) {
+    if (SwHubCloak.enabled) {
+      alert('Polling interval edits are locked while Cloak Mode is active.');
+      return;
+    }
+    this.inlineEditPollIfId = Number(interfaceId);
+    this.renderTable();
+    const inp = document.getElementById(`ifs-inline-poll-input-${interfaceId}`);
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  },
+
+  cancelInlineStatEdit() {
+    this.inlineEditPollIfId = null;
+    this.renderTable();
+  },
+
+  submitInlineStatPreview(interfaceId) {
+    const inp  = document.getElementById(`ifs-inline-poll-input-${interfaceId}`);
+    const mins = Number(inp?.value);
+    if (!Number.isInteger(mins) || mins < 1 || mins > 1440) {
+      alert('Enter a whole number of minutes between 1 and 1440.');
+      return;
+    }
+    this.inlineEditPollIfId = null;
+    this.renderTable();
+    this.runStatCollectionAction([Number(interfaceId)], mins, false);
+  },
+
+  getTargetStatMinutes() {
+    const val = Number(document.getElementById('ifs-stat-mins')?.value);
+    if (!Number.isInteger(val) || val < 1 || val > 1440) {
+      alert('Enter a valid StatCollection interval in minutes (1 to 1440).');
+      return null;
+    }
+    return val;
+  },
+
+  previewStatCollection() {
+    const ids  = Array.from(this.selectedIfIds);
+    const mins = this.getTargetStatMinutes();
+    if (ids.length === 0 || mins === null) return;
+    this.runStatCollectionAction(ids, mins, false);
+  },
+
+  commitStatCollection(overrideIds = null, overrideMins = null) {
+    if (SwHubCloak.enabled) {
+      alert('Commit actions are locked while Cloak Mode is active. Disable Cloak Mode first.');
+      return;
+    }
+    const ids  = overrideIds || Array.from(this.selectedIfIds);
+    const mins = (overrideMins !== null) ? overrideMins : this.getTargetStatMinutes();
+    if (ids.length === 0 || mins === null) return;
+
+    if (!confirm(`Update StatCollection polling interval to ${mins} minute(s) on ${ids.length} interface(s) in Orion?`)) {
+      return;
+    }
+    this.runStatCollectionAction(ids, mins, true);
+  },
+
+  async runStatCollectionAction(ids, mins, commit) {
+    const panel = document.getElementById('ifs-stat-panel');
+    if (!panel) return;
+    panel.classList.remove('hidden');
+    panel.innerHTML = `<div class="swhub-chart-loading">${commit ? 'Updating StatCollection in Orion...' : 'Building Dry-Run StatCollection preview...'}</div>`;
+
+    try {
+      const data = await SwHubApi.postJson('/api/modules/search-interfaces/stat-collection', {
+        interfaceIds:          ids,
+        statCollectionMinutes: mins,
+        commit:                !!commit
+      });
+
+      if (!data.ok) {
+        panel.innerHTML = `<div class="swhub-chart-empty">StatCollection update failed: ${escHtml(SwHubCloak.maskFreeText(data.error))}</div>`;
+        SwHubUI.log(`StatCollection action failed: ${data.error}`, 'err');
+        return;
+      }
+
+      this.statPreview = data;
+      this.renderStatPanel();
+
+      if (commit) {
+        SwHubUI.log(`StatCollection=${mins}m committed: ${data.updatedCount} updated, ${data.failedCount} failed.`, data.failedCount > 0 ? 'warn' : 'ok');
+        const updatedIds = new Set(asArray(data.results).filter(r => r.ActionStatus === 'UPDATED').map(r => Number(r.InterfaceID)));
+        if (updatedIds.size > 0) {
+          this.rows.forEach(r => {
+            if (updatedIds.has(Number(r.InterfaceID))) r.StatCollection = mins;
+          });
+          for (const cacheKey of Array.from(this.metricCache.keys())) {
+            const idPart = Number(cacheKey.split(':')[0]);
+            if (updatedIds.has(idPart)) this.metricCache.delete(cacheKey);
+          }
+          this.renderTable();
+          await this.rerenderOpenGraphs();
+        }
+      } else {
+        SwHubUI.log(`Dry-Run StatCollection=${mins}m preview ready for ${data.matched} interface(s).`, 'warn');
+      }
+    } catch (err) {
+      panel.innerHTML = `<div class="swhub-chart-empty">Network error: ${escHtml(err.message)}</div>`;
+    }
+  },
+
+  closeStatPanel() {
+    this.statPreview = null;
+    const panel = document.getElementById('ifs-stat-panel');
+    if (panel) {
+      panel.classList.add('hidden');
+      panel.innerHTML = '';
+    }
+  },
+
+  renderStatPanel() {
+    const panel = document.getElementById('ifs-stat-panel');
+    const data  = this.statPreview;
+    if (!panel || !data) return;
+
+    const isCommit   = (data.mode === 'COMMIT');
+    const cloakLock  = SwHubCloak.enabled;
+    const rows       = asArray(data.results);
+    const modeTagCls = isCommit ? 'sw-tag-blue' : 'sw-tag-warn';
+    const modeText   = isCommit
+      ? `COMMIT COMPLETE (${data.updatedCount} updated, ${data.failedCount} failed)`
+      : `DRY-RUN PREVIEW (${data.matched} interface(s) -> ${data.statCollectionMinutes}m - ZERO CHANGES MADE)`;
+
+    const targetIds = rows.map(r => Number(r.InterfaceID));
+    const targetIdsJson = JSON.stringify(targetIds);
+
+    const rowsHtml = rows.map(r => {
+      const dispNode = SwHubCloak.maskNode(r.Node);
+      const dispCap  = SwHubCloak.maskInterfaceCaption(r.Caption);
+      const stCls = r.ActionStatus === 'UPDATED' ? 'pill-added' : (r.ActionStatus === 'FAILED' ? 'pill-failed' : 'pill-dry');
+      return `
+        <tr>
+          <td><span class="sw-pill ${stCls}">${escHtml(r.ActionStatus)}</span></td>
+          <td><strong>${escHtml(dispNode)}</strong></td>
+          <td class="caption-cell">${escHtml(dispCap)}</td>
+          <td class="mono-cell">${escHtml(r.CurrentStatCollection)}m</td>
+          <td class="mono-cell"><strong>${escHtml(r.NewStatCollection)}m</strong></td>
+          <td>${escHtml(SwHubCloak.maskFreeText(r.Message || ''))}</td>
+        </tr>`;
+    }).join('');
+
+    const commitActionBtn = !isCommit
+      ? `<button type="button" id="btn-ifs-stat-confirm" class="sw-btn sw-btn-commit" onclick='IfSearchUI.commitStatCollection(${targetIdsJson}, ${Number(data.statCollectionMinutes)})' ${cloakLock ? 'disabled title="Locked while Cloak Mode is active"' : ''}>Confirm &amp; Apply (${rows.length})</button>`
+      : '';
+
+    panel.innerHTML = `
+      <div class="ifs-grid-header">
+        <div>
+          <span class="sw-tag ${modeTagCls}">${escHtml(modeText)}</span>
+          <span class="ifs-grid-sub">Target: ${escHtml(SwHubCloak.maskServer(data.server))}</span>
+        </div>
+        <div class="panel-header-right">
+          ${commitActionBtn}
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.closeStatPanel()">Close</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="max-height: 220px;">
+        <table class="sw-table">
+          <thead>
+            <tr>
+              <th>Action</th>
+              <th>Node</th>
+              <th>Interface Caption</th>
+              <th>Current Poll</th>
+              <th>New Poll</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml || '<tr><td colspan="6" class="empty-state">No matching interfaces found.</td></tr>'}</tbody>
+        </table>
+      </div>
+    `;
+  },
+  // #endregion 04B. INLINE & BULK STATCOLLECTION TUNING (DRY-RUN FIRST)
+
+  // #region 05. POLLING-AWARE METRICS, SYNCHRONIZED ZOOM & SVG GRAPHING
   async fetchInterfaceMetrics(ids) {
     const metric  = this.graphMetric;
     const minutes = this.graphMinutes;
@@ -776,6 +1015,13 @@ const IfSearchUI = {
     return peak < threshold;
   },
 
+  async setGraphZoom(zoomRange) {
+    this.graphZoomRange = zoomRange;
+    const resetBtn = document.getElementById('btn-ifs-grid-reset-zoom');
+    if (resetBtn) resetBtn.classList.toggle('hidden', !zoomRange);
+    await this.rerenderOpenGraphs();
+  },
+
   async toggleInlineGraph(interfaceId) {
     const id = Number(interfaceId);
     if (this.expandedIfIds.has(id)) {
@@ -804,11 +1050,13 @@ const IfSearchUI = {
       const dispNode = SwHubCloak.maskNode(it.node);
       const dispCap  = SwHubCloak.maskInterfaceCaption(it.caption);
       window.SwHubCharts.renderChart(slot, it, {
-        metric:  this.graphMetric,
-        minutes: this.graphMinutes,
-        fitMode: this.graphFitMode,
-        height:  230,
-        title:   `${dispNode} - ${dispCap}`
+        metric:       this.graphMetric,
+        minutes:      this.graphMinutes,
+        fitMode:      this.graphFitMode,
+        zoomRange:    this.graphZoomRange,
+        onZoomChange: (range) => this.setGraphZoom(range),
+        height:       230,
+        title:        `${dispNode} - ${dispCap}`
       });
     } catch (err) {
       slot.innerHTML = `<div class="swhub-chart-empty">Error: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
@@ -816,15 +1064,21 @@ const IfSearchUI = {
   },
 
   async openGraphGrid() {
-    const ids = Array.from(this.selectedIfIds).slice(0, 25);
-    if (ids.length === 0) return;
+    const allIds = Array.from(this.selectedIfIds);
+    if (allIds.length === 0) return;
+    const ids = allIds.slice(0, 25);
+    if (allIds.length > 25) {
+      SwHubUI.log(`Graph Grid capped at first 25 of ${allIds.length} selected interfaces.`, 'warn');
+    }
 
     this.gridOpen = true;
     const panel     = document.getElementById('ifs-graph-grid-panel');
     const combEl    = document.getElementById('ifs-grid-combined');
     const cardsEl   = document.getElementById('ifs-grid-cards');
+    const resetBtn  = document.getElementById('btn-ifs-grid-reset-zoom');
     const metricDef = window.SwHubCharts.METRIC_DEFS[this.graphMetric];
 
+    if (resetBtn) resetBtn.classList.toggle('hidden', !this.graphZoomRange);
     panel.classList.remove('hidden');
     combEl.innerHTML  = '';
     cardsEl.innerHTML = '<div class="swhub-chart-loading">Querying Orion time-series data...</div>';
@@ -841,8 +1095,9 @@ const IfSearchUI = {
 
       const tfStr    = this.graphMinutes >= 1440 ? `${this.graphMinutes / 1440}d` : `${this.graphMinutes / 60}h`;
       const skipNote = skipped > 0 ? ` • ${skipped} flatlined hidden` : '';
+      const zoomNote = this.graphZoomRange ? ' • Zoomed (Drag to refine / Reset Zoom)' : ' • Drag any chart to zoom';
       setTextIfExists('ifs-grid-title', `Graph Grid - ${metricDef.label} (${items.length} shown)`);
-      setTextIfExists('ifs-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}${skipNote}`);
+      setTextIfExists('ifs-grid-sub', `Timeframe: ${tfStr} • Fit: ${this.graphFitMode}${skipNote}${zoomNote}`);
 
       if (items.length === 0) {
         cardsEl.innerHTML = '<div class="swhub-chart-empty">All selected interfaces were flatlined for this timeframe/metric. Uncheck "Hide Flatlined" to view them.</div>';
@@ -861,11 +1116,13 @@ const IfSearchUI = {
           </div>
         `;
         window.SwHubCharts.renderChart(document.getElementById('ifs-combined-chart-slot'), combined, {
-          metric:  'bandwidth',
-          minutes: this.graphMinutes,
-          fitMode: 'raw',
-          height:  240,
-          title:   combined.node
+          metric:       'bandwidth',
+          minutes:      this.graphMinutes,
+          fitMode:      'raw',
+          zoomRange:    this.graphZoomRange,
+          onZoomChange: (range) => this.setGraphZoom(range),
+          height:       240,
+          title:        combined.node
         });
       }
 
@@ -889,16 +1146,28 @@ const IfSearchUI = {
           const dispNode = SwHubCloak.maskNode(it.node);
           const dispCap  = SwHubCloak.maskInterfaceCaption(it.caption);
           window.SwHubCharts.renderChart(target, it, {
-            metric:  this.graphMetric,
-            minutes: this.graphMinutes,
-            fitMode: this.graphFitMode,
-            height:  215,
-            title:   `${dispNode} - ${dispCap}`
+            metric:       this.graphMetric,
+            minutes:      this.graphMinutes,
+            fitMode:      this.graphFitMode,
+            zoomRange:    this.graphZoomRange,
+            onZoomChange: (range) => this.setGraphZoom(range),
+            height:       215,
+            title:        `${dispNode} - ${dispCap}`
           });
         }
       });
     } catch (err) {
       cardsEl.innerHTML = `<div class="swhub-chart-empty">Error loading Graph Grid: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
+    }
+  },
+
+  async exportGridPng() {
+    const panel = document.getElementById('ifs-graph-grid-panel');
+    const title = document.getElementById('ifs-grid-title')?.textContent || 'Interface Graph Grid';
+    const sub   = document.getElementById('ifs-grid-sub')?.textContent || '';
+    const ok = await window.SwHubCharts.exportGridPng(panel, title, sub);
+    if (ok) {
+      SwHubUI.log(`Exported stitched Interface Graph Grid PNG${SwHubCloak.enabled ? ' (Cloak-masked)' : ''}.`, 'ok');
     }
   },
 
@@ -909,8 +1178,9 @@ const IfSearchUI = {
   },
 
   async onGraphOptionsChange() {
-    this.graphMetric  = document.getElementById('ifs-graph-metric').value;
-    this.graphMinutes = Number(document.getElementById('ifs-graph-minutes').value) || 4320;
+    this.graphMetric    = document.getElementById('ifs-graph-metric').value;
+    this.graphMinutes   = Number(document.getElementById('ifs-graph-minutes').value) || 4320;
+    this.graphZoomRange = null;
     await this.rerenderOpenGraphs();
   },
 
@@ -934,7 +1204,7 @@ const IfSearchUI = {
       await this.renderInlineChartSlot(id);
     }
   },
-  // #endregion 05. POLLING-AWARE METRICS & SVG GRAPHING
+  // #endregion 05. POLLING-AWARE METRICS, SYNCHRONIZED ZOOM & SVG GRAPHING
 
   // #region 06. DYNAMIC TABLE RENDERER
   renderTelemetryCell(row, colDef) {
@@ -948,7 +1218,27 @@ const IfSearchUI = {
       return `<td class="mono-cell ${cls}">${n.toFixed(1)}%</td>`;
     }
     if (colDef.type === 'poll') {
-      return `<td class="mono-cell">${val ? `${val}m` : '9m'}</td>`;
+      const curMins = val ? Number(val) : 9;
+      if (this.inlineEditPollIfId === Number(row.InterfaceID) && !SwHubCloak.enabled) {
+        return `
+          <td class="mono-cell" onclick="event.stopPropagation()">
+            <div class="ifs-inline-poll-box">
+              <input type="number" id="ifs-inline-poll-input-${row.InterfaceID}" class="ifs-stat-input-sm" min="1" max="1440" value="${curMins}" list="ifs-stat-presets"
+                onkeydown="if(event.key==='Enter'){IfSearchUI.submitInlineStatPreview(${row.InterfaceID});}else if(event.key==='Escape'){IfSearchUI.cancelInlineStatEdit();}" />
+              <button type="button" class="sw-btn-mini" onclick="IfSearchUI.submitInlineStatPreview(${row.InterfaceID})" title="Preview StatCollection change (Dry-Run)">Set</button>
+              <button type="button" class="sw-btn-mini" onclick="IfSearchUI.cancelInlineStatEdit()" title="Cancel">&times;</button>
+            </div>
+          </td>`;
+      }
+      const titleTip = SwHubCloak.enabled
+        ? 'Locked while Cloak Mode is active'
+        : 'Click to tune StatCollection polling interval (minutes)';
+      return `
+        <td class="mono-cell">
+          <button type="button" class="btn-inline-poll" onclick="event.stopPropagation(); IfSearchUI.openInlineStatEdit(${row.InterfaceID})" title="${titleTip}">
+            ${curMins}m
+          </button>
+        </td>`;
     }
     if (colDef.type === 'warn0') {
       const n = Number(val || 0);
@@ -967,14 +1257,6 @@ const IfSearchUI = {
     const { telCols, allCols } = this.getVisibleColumnDefs();
     const totalColSpan = allCols.length + 2;
 
-    thead.innerHTML = '<tr>' +
-      `<th class="col-check"><input type="checkbox" id="ifs-master-check" onchange="IfSearchUI.toggleMasterGraphCheck(this)" title="Select visible (up to 25)" /></th>` +
-      '<th style="width:74px;">Graph</th>' +
-      allCols.map(c => {
-        const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
-        return `<th class="${cls}" onclick="IfSearchUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
-      }).join('') + '</tr>';
-
     let filtered = this.rows.filter(r => {
       if (!q) return true;
       return allCols.some(c => String(this.getDisplayCellValue(r, c.key)).toLowerCase().includes(q));
@@ -989,8 +1271,24 @@ const IfSearchUI = {
     });
 
     this.visibleRows = filtered;
+
+    const allVisibleSelected  = filtered.length > 0 && filtered.every(r => this.selectedIfIds.has(Number(r.InterfaceID)));
+    const someVisibleSelected = !allVisibleSelected && filtered.some(r => this.selectedIfIds.has(Number(r.InterfaceID)));
+
+    thead.innerHTML = '<tr>' +
+      `<th class="col-check"><input type="checkbox" id="ifs-master-check" ${allVisibleSelected ? 'checked' : ''} onchange="IfSearchUI.toggleMasterGraphCheck(this)" title="Select or deselect all visible interfaces" /></th>` +
+      '<th style="width:74px;">Graph</th>' +
+      allCols.map(c => {
+        const cls = (this.sortField === c.key) ? (this.sortAsc ? 'sortable sort-asc' : 'sortable sort-desc') : 'sortable';
+        return `<th class="${cls}" onclick="IfSearchUI.sortBy('${escHtml(c.key)}')">${escHtml(c.label)}</th>`;
+      }).join('') + '</tr>';
+
+    const masterCheck = document.getElementById('ifs-master-check');
+    if (masterCheck) masterCheck.indeterminate = someVisibleSelected;
+
     document.getElementById('ifs-count-badge').textContent = `${filtered.length} / ${this.rows.length} shown`;
     this.updateGraphSelectionBadge();
+    if (this.statPreview) this.renderStatPanel();
 
     if (filtered.length === 0) {
       tbody.innerHTML = `<tr><td colspan="${totalColSpan}" class="empty-state">No matching monitored interfaces.</td></tr>`;

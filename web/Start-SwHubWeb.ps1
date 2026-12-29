@@ -1,7 +1,7 @@
 # ==============================================================================
 # web/Start-SwHubWeb.ps1
 # "I'm sorry, Dave. I'm afraid I can't let you use IIS for this."
-# Zero-dependency PowerShell HTTP server for SW-Hub (v0.6 - Volumes & Audit).
+# Zero-dependency PowerShell HTTP server for SW-Hub (v0.6.3 - StatCollection).
 # ==============================================================================
 
 #region 01. PARAMETERS & BOOTSTRAP
@@ -25,16 +25,18 @@ $CoreModule       = Join-Path $HubRoot "core\SwHub.Core.psm1"
 
 Import-Module $CoreModule -Force
 $script:HubConfig = Get-SwHubConfig -ConfigPath $ConfigPath
+$script:SavedAuthMap = Get-SwHubServerAuthMap -Config $script:HubConfig
 
-# Session state lives strictly in RAM - nothing sensitive ever touches disk.
+# Session state lives strictly in RAM - credentials are isolated per server hostname.
 $script:Session = [ordered]@{
-    OrionServer    = $script:HubConfig.OrionServer
-    ConnectionMode = if ($script:HubConfig.ConnectionMode) { $script:HubConfig.ConnectionMode } else { "Auto" }
-    Credential     = $null
-    Permissions    = $null
-    LastStatus     = "Untested"
-    LastChecked    = $null
-    ShutdownFlag   = $false
+    OrionServer         = [string]$script:HubConfig.OrionServer
+    ConnectionMode      = if ($script:HubConfig.ConnectionMode) { [string]$script:HubConfig.ConnectionMode } else { "Auto" }
+    CredentialsByServer = @{}
+    AuthTypesByServer   = $script:SavedAuthMap
+    Permissions         = $null
+    LastStatus          = "Untested"
+    LastChecked         = $null
+    ShutdownFlag        = $false
 }
 
 $script:MimeTypes = @{
@@ -106,57 +108,96 @@ function Read-JsonBody {
     }
 }
 
+function Get-SwHubServerStatusInfo {
+    param([Parameter(Mandatory)] [string]$Server)
+
+    $srvKey = $Server.Trim().ToLowerInvariant()
+    $vaultPath = Get-SwHubServerVaultPath -Server $Server -Config $script:HubConfig
+    $authType = if ($script:Session.AuthTypesByServer.ContainsKey($srvKey)) {
+        $script:Session.AuthTypesByServer[$srvKey]
+    } else {
+        "Auto"
+    }
+
+    return [ordered]@{
+        server         = $Server.Trim()
+        authType       = $authType
+        hasVaultedCred = (Test-Path $vaultPath)
+        hasSessionCred = $script:Session.CredentialsByServer.ContainsKey($srvKey)
+    }
+}
+
 function Get-SwHubActiveSwis {
     $targetServer = $script:Session.OrionServer
+    $srvKey       = $targetServer.Trim().ToLowerInvariant()
     $targetMode   = $script:Session.ConnectionMode
-    $isOrionBox   = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
-    $effective    = if ($targetMode -eq "Auto") { if ($isOrionBox) { "Local" } else { "Remote" } } else { $targetMode }
 
-    $isWindowsTrusted = ($effective -eq "Local")
+    $isOrionBox    = [bool](Get-Service -Name "SWInformationService" -ErrorAction SilentlyContinue)
+    $isLocalTarget = ($targetServer -in @("localhost", "127.0.0.1", $env:COMPUTERNAME))
+    $effectiveMode = if ($targetMode -eq "Auto") {
+        if ($isOrionBox -and ($isLocalTarget -or $targetServer -eq $script:HubConfig.OrionServer)) { "Local" } else { "Remote" }
+    } else {
+        $targetMode
+    }
+
+    $configuredAuth = if ($script:Session.AuthTypesByServer.ContainsKey($srvKey)) {
+        $script:Session.AuthTypesByServer[$srvKey]
+    } else {
+        "Auto"
+    }
+
+    $effectiveAuth = if ($configuredAuth -ne "Auto") {
+        $configuredAuth
+    } elseif ($effectiveMode -eq "Local") {
+        "Trusted"
+    } else {
+        "Credential"
+    }
+
+    $srvCred          = if ($script:Session.CredentialsByServer.ContainsKey($srvKey)) { $script:Session.CredentialsByServer[$srvKey] } else { $null }
+    $vaultPath        = Get-SwHubServerVaultPath -Server $targetServer -Config $script:HubConfig
+    $isWindowsTrusted = ($effectiveAuth -eq "Trusted")
     $accountHint      = ""
 
-    if ($isWindowsTrusted) {
+    if ($effectiveAuth -eq "Trusted") {
         try { $accountHint = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { $accountHint = $env:USERNAME }
+    } elseif ($effectiveAuth -eq "Certificate") {
+        $accountHint = "Certificate Auth"
     } else {
-        if ($script:Session.Credential) {
-            $accountHint = $script:Session.Credential.UserName
+        if ($srvCred) {
+            $accountHint = $srvCred.UserName
         } elseif (-not [string]::IsNullOrWhiteSpace($env:SWHUB_USER)) {
             $accountHint = $env:SWHUB_USER.Trim()
-        } elseif ($script:HubConfig.CredentialPath -and (Test-Path $script:HubConfig.CredentialPath)) {
+        } elseif (Test-Path $vaultPath) {
             try {
-                $tmpCred = Import-Clixml -Path $script:HubConfig.CredentialPath
+                $tmpCred = Import-Clixml -Path $vaultPath
                 if ($tmpCred -and $tmpCred.UserName) { $accountHint = $tmpCred.UserName }
             } catch { }
         }
     }
 
-    if ($targetServer -eq $script:HubConfig.OrionServer -or $effective -eq "Local") {
-        $connArgs = @{
-            ConfigPath     = $ConfigPath
-            Mode           = $targetMode
-            NonInteractive = $true
-        }
-        if ($script:Session.Credential) { $connArgs.Credential = $script:Session.Credential }
-        $swis = Connect-SwHub @connArgs
-    } else {
-        Import-Module SwisPowerShell -ErrorAction Stop
-        $cred = $script:Session.Credential
-        if (-not $cred -and (Test-Path $script:HubConfig.CredentialPath)) {
-            $cred = Import-Clixml -Path $script:HubConfig.CredentialPath
-        }
-        if (-not $cred) {
-            throw "No vaulted or session credentials available for '$targetServer'. Enter credentials in the Connection modal."
-        }
-        $swis = Connect-Swis -Hostname $targetServer -Credential $cred
+    $connArgs = @{
+        ConfigPath     = $ConfigPath
+        Server         = $targetServer
+        Mode           = $targetMode
+        AuthType       = $configuredAuth
+        NonInteractive = $true
     }
+    if ($srvCred) { $connArgs.Credential = $srvCred }
+
+    $swis = Connect-SwHub @connArgs
 
     return [PSCustomObject]@{
         Swis             = $swis
         TargetServer     = $targetServer
         TargetMode       = $targetMode
-        EffectiveMode    = $effective
+        EffectiveMode    = $effectiveMode
+        AuthType         = $configuredAuth
+        EffectiveAuth    = $effectiveAuth
         AccountHint      = $accountHint
         IsWindowsTrusted = $isWindowsTrusted
+        HasVaultedCred   = (Test-Path $vaultPath)
+        HasSessionCred   = ($null -ne $srvCred)
     }
 }
 
@@ -183,8 +224,12 @@ function Get-SwHubAccountPermissions {
         note                  = ""
     }
 
-    if ($displayAcct -eq "Unknown") {
-        $result.note = "Could not determine active account name for permission lookup. Advisory checks set to Unverified."
+    if ($displayAcct -in @("Unknown", "Certificate Auth")) {
+        $result.note = if ($displayAcct -eq "Certificate Auth") {
+            "Connected via SWIS client certificate. Advisory checks set to Unverified."
+        } else {
+            "Could not determine active account name for permission lookup. Advisory checks set to Unverified."
+        }
         return $result
     }
 
@@ -284,7 +329,6 @@ FROM Orion.Accounts
             if (& $isTruthy $m.AllowUnmanage)         { $result.allowUnmanage         = $true }
         }
 
-        # Orion Admins inherently hold all management rights
         if ($result.allowAdmin) {
             $result.allowNodeManagement   = $true
             $result.allowCustomize        = $true
@@ -309,7 +353,7 @@ function Get-SwHubModules {
     if (-not (Test-Path $ModulesRoot)) { return @() }
 
     $defaultReqs = @{
-        "search-interfaces"     = "ReadOnly"
+        "search-interfaces"     = "AllowNodeManagement"
         "discover-upinterfaces" = "AllowNodeManagement"
         "search-volumes"        = "AllowNodeManagement"
         "manage-orionviews"     = "AllowAdmin"
@@ -385,15 +429,29 @@ function Invoke-SwHubConnectionTest {
     param($Body)
 
     if ($Body) {
-        if ($Body.server -and -not [string]::IsNullOrWhiteSpace($Body.server)) {
-            $script:Session.OrionServer = $Body.server.Trim()
+        if ($Body.server -and -not [string]::IsNullOrWhiteSpace([string]$Body.server)) {
+            $script:Session.OrionServer = ([string]$Body.server).Trim()
         }
         if ($Body.mode -and ($Body.mode -in @("Auto", "Local", "Remote"))) {
-            $script:Session.ConnectionMode = $Body.mode
+            $script:Session.ConnectionMode = [string]$Body.mode
         }
+
+        $srvKey = $script:Session.OrionServer.Trim().ToLowerInvariant()
+
+        if ($Body.authType -and ($Body.authType -in @("Auto", "Credential", "Trusted", "Certificate"))) {
+            $chosenAuth = [string]$Body.authType
+            $script:Session.AuthTypesByServer[$srvKey] = $chosenAuth
+            Save-SwHubServerAuthType -Server $script:Session.OrionServer -AuthType $chosenAuth -Config $script:HubConfig
+        }
+
         if ($Body.username -and $Body.password) {
-            $secPass = ConvertTo-SecureString $Body.password -AsPlainText -Force
-            $script:Session.Credential = New-Object System.Management.Automation.PSCredential ($Body.username.Trim(), $secPass)
+            $secPass = ConvertTo-SecureString ([string]$Body.password) -AsPlainText -Force
+            $cred    = New-Object System.Management.Automation.PSCredential (([string]$Body.username).Trim(), $secPass)
+            $script:Session.CredentialsByServer[$srvKey] = $cred
+            if ($Body.saveVault -eq $true) {
+                $savedPath = Save-SwHubServerCredential -Server $script:Session.OrionServer -Credential $cred -Config $script:HubConfig
+                Write-SwHubLog -ModuleName "SW-Hub-Web" -Level INFO -Message "Saved DPAPI credential for $($script:Session.OrionServer) to $savedPath"
+            }
         }
     }
 
@@ -409,7 +467,7 @@ function Invoke-SwHubConnectionTest {
         $script:Session.LastChecked = (Get-Date).ToString("HH:mm:ss")
 
         $permSummary = if (-not $perms.resolved) { "Unverified" } elseif ($perms.allowAdmin) { "Admin" } else { "Scoped" }
-        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level SUCCESS -Message "Connected to $($conn.TargetServer) ($($conn.EffectiveMode)) as $($perms.accountName) [$permSummary] -> Orion Web: $webSrv | Nodes: $nodeCount | Interfaces: $ifCount"
+        Write-SwHubLog -ModuleName "SW-Hub-Web" -Level SUCCESS -Message "Connected to $($conn.TargetServer) ($($conn.EffectiveMode)/$($conn.EffectiveAuth)) as $($perms.accountName) [$permSummary] -> Orion Web: $webSrv | Nodes: $nodeCount | Interfaces: $ifCount"
 
         return @{
             ok             = $true
@@ -417,18 +475,25 @@ function Invoke-SwHubConnectionTest {
             rawServer      = $conn.TargetServer
             configuredMode = $conn.TargetMode
             effectiveMode  = $conn.EffectiveMode
+            authType       = $conn.AuthType
+            effectiveAuth  = $conn.EffectiveAuth
+            hasVaultedCred = $conn.HasVaultedCred
+            hasSessionCred = $conn.HasSessionCred
             orionWebServer = [string]$webSrv
             nodeCount      = [int]$nodeCount
             interfaceCount = [int]$ifCount
             permissions    = $perms
             testedAt       = $script:Session.LastChecked
-            message        = "Connected to $($conn.TargetServer) via $($conn.EffectiveMode) mode."
+            message        = "Connected to $($conn.TargetServer) via $($conn.EffectiveMode) ($($conn.EffectiveAuth))."
         }
     } catch {
         $script:Session.Permissions = $null
         $script:Session.LastStatus  = "Disconnected"
         $script:Session.LastChecked = (Get-Date).ToString("HH:mm:ss")
         $errMsg = $_.Exception.Message
+        $needsAuth = ($errMsg -match 'No vaulted or session credentials|Access is denied|An unsecured or incorrectly secured fault|security|Username|password')
+        $srvInfo = Get-SwHubServerStatusInfo -Server $script:Session.OrionServer
+
         Write-SwHubLog -ModuleName "SW-Hub-Web" -Level ERROR -Message "Connection test failed for $($script:Session.OrionServer): $errMsg"
 
         return @{
@@ -437,6 +502,10 @@ function Invoke-SwHubConnectionTest {
             rawServer      = $script:Session.OrionServer
             configuredMode = $script:Session.ConnectionMode
             effectiveMode  = $script:Session.ConnectionMode
+            authType       = $srvInfo.authType
+            hasVaultedCred = $srvInfo.hasVaultedCred
+            hasSessionCred = $srvInfo.hasSessionCred
+            needsAuth      = $needsAuth
             testedAt       = $script:Session.LastChecked
             error          = $errMsg
         }
@@ -584,6 +653,7 @@ function Invoke-SearchInterfacesQuery {
 
     $conn = Get-SwHubActiveSwis
     $invokeArgs = @{
+        Action         = "Search"
         SwisConnection = $conn.Swis
         PassThru       = $true
         MaxRows        = if ($Body -and $Body.maxRows) { [int]$Body.maxRows } else { 250 }
@@ -611,6 +681,56 @@ function Invoke-SearchInterfacesQuery {
         includedCpFields = @($res.IncludedCpFields)
         elapsedMs        = [int]$sw.ElapsedMilliseconds
         results          = @($res.Results)
+    }
+}
+
+function Invoke-SetInterfaceStatCollection {
+    param($Body)
+
+    $scriptPath = Join-Path $ModulesRoot "Interfaces\Search-Interfaces.ps1"
+    if (-not (Test-Path $scriptPath)) {
+        return @{ ok = $false; error = "Module script not found at $scriptPath" }
+    }
+
+    $rawIds = if ($Body -and $Body.interfaceIds) { @($Body.interfaceIds) } else { @() }
+    $ids    = @($rawIds | ForEach-Object { [int]$_ } | Where-Object { $_ -gt 0 } | Select-Object -Unique)
+    if ($ids.Count -eq 0) {
+        return @{ ok = $false; error = "Select at least one interface first." }
+    }
+
+    $mins = if ($Body -and $null -ne $Body.statCollectionMinutes) { [int]$Body.statCollectionMinutes } else { 0 }
+    if ($mins -lt 1 -or $mins -gt 1440) {
+        return @{ ok = $false; error = "StatCollection interval must be between 1 and 1440 minutes." }
+    }
+
+    $conn = Get-SwHubActiveSwis
+    $invokeArgs = @{
+        Action                = "SetStatCollection"
+        InterfaceIds          = $ids
+        StatCollectionMinutes = $mins
+        SwisConnection        = $conn.Swis
+        PassThru              = $true
+    }
+    if ($Body -and $Body.commit -eq $true) {
+        $invokeArgs.Commit = $true
+    }
+
+    $sw  = [System.Diagnostics.Stopwatch]::StartNew()
+    $res = & $scriptPath @invokeArgs
+    $sw.Stop()
+
+    return @{
+        ok                    = $true
+        server                = $conn.TargetServer
+        action                = $res.Action
+        mode                  = $res.Mode
+        statCollectionMinutes = [int]$res.StatCollectionMinutes
+        requested             = [int]$res.Requested
+        matched               = [int]$res.Matched
+        updatedCount          = [int]$res.UpdatedCount
+        failedCount           = [int]$res.FailedCount
+        elapsedMs             = [int]$sw.ElapsedMilliseconds
+        results               = @($res.Results)
     }
 }
 #endregion 03B. CUSTOM PROPERTIES (READ LAYER) & INTERFACE SEARCH (M3A)
@@ -1123,14 +1243,22 @@ function Invoke-RequestRouter {
                 if ($curSrv -and $seenSrvs.Add($curSrv)) { $savedSrvs.Add($curSrv) }
             }
 
+            $profiles = [ordered]@{}
+            foreach ($s in $savedSrvs) {
+                $profiles[$s] = Get-SwHubServerStatusInfo -Server $s
+            }
+            $activeStatus = Get-SwHubServerStatusInfo -Server $script:Session.OrionServer
+
             Send-JsonResponse -Response $res -Payload @{
                 ok             = $true
                 hubRoot        = $HubRoot
                 orionServer    = $script:Session.OrionServer
                 savedServers   = @($savedSrvs)
+                serverProfiles = $profiles
                 connectionMode = $script:Session.ConnectionMode
-                hasVaultedCred = (Test-Path $script:HubConfig.CredentialPath)
-                hasSessionCred = ($null -ne $script:Session.Credential)
+                authType       = $activeStatus.authType
+                hasVaultedCred = $activeStatus.hasVaultedCred
+                hasSessionCred = $activeStatus.hasSessionCred
                 permissions    = $script:Session.Permissions
                 lastStatus     = $script:Session.LastStatus
                 lastChecked    = $script:Session.LastChecked
@@ -1191,6 +1319,12 @@ function Invoke-RequestRouter {
         if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/query") {
             $body = Read-JsonBody -Request $req
             Send-JsonResponse -Response $res -Payload (Invoke-SearchInterfacesQuery -Body $body)
+            return
+        }
+
+        if ($method -eq "POST" -and $path -eq "/api/modules/search-interfaces/stat-collection") {
+            $body = Read-JsonBody -Request $req
+            Send-JsonResponse -Response $res -Payload (Invoke-SetInterfaceStatCollection -Body $body)
             return
         }
 
@@ -1310,7 +1444,7 @@ try {
     $listener.Start()
     Write-Host ""
     Write-Host "=================================================================" -ForegroundColor DarkYellow
-    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.6)" -ForegroundColor Yellow
+    Write-Host "  SW-HUB WEB CONSOLE // SOLARWINDS COMMAND CENTER (v0.6.3)" -ForegroundColor Yellow
     Write-Host "  Listening on : $prefix" -ForegroundColor Cyan
     Write-Host "  Target Orion : $($script:Session.OrionServer) (Mode: $($script:Session.ConnectionMode))" -ForegroundColor White
     Write-Host "  Press Ctrl+C in this terminal (or Stop in UI) to shut down." -ForegroundColor DarkGray

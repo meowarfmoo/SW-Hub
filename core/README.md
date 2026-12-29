@@ -11,7 +11,11 @@ Houses **`SwHub.Core.psm1`**, the single shared PowerShell module imported by ev
 | Function | Purpose |
 |---|---|
 | `Get-SwHubConfig` | Reads `config\settings.json` and returns the parsed JSON settings object. |
-| `Connect-SwHub` | Connects to Orion via `SwisPowerShell` with `Auto`, `Local`, and `Remote` modes + DPAPI credential vault support. |
+| `Get-SwHubServerVaultPath` | Resolves the per-server DPAPI credential file (`cred_<host>.xml` in `C:\ProgramData\SwHub\`), with automatic fallback to `orion_cred.xml` for the default server. |
+| `Get-SwHubServerAuthMap` | Reads non-secret per-server authentication preferences (`Auto`, `Credential`, `Trusted`, `Certificate`) from `server_auth.json`. |
+| `Save-SwHubServerAuthType` | Persists a server's preferred authentication method (`Credential`, `Trusted`, `Certificate`, or `Auto`) in `server_auth.json`. |
+| `Save-SwHubServerCredential` | Encrypts and saves a `PSCredential` via Windows DPAPI to the per-server vault file. |
+| `Connect-SwHub` | Connects to Orion via `SwisPowerShell` with per-server `-Server` targeting, `-Mode` (`Auto`, `Local`, `Remote`), `-AuthType` (`Auto`, `Credential`, `Trusted`, `Certificate`), and `-SaveCredential` support. |
 | `ConvertTo-SwqlFilterClause` | Shared Boolean & range SWQL filter parser supporting `AND`, `OR`, `NOT`, `%` wildcards, `^` / `$` anchors, and `[0-9]` numeric ranges (parameterized to avoid SQL/SWQL injection). |
 | `Get-SwHubTargetNodes` | Parameterized SWQL query builder targeting Up SNMP nodes (skips Down/Unmanaged) by Caption, Vendor, Model, Firmware, or Custom Properties. |
 | `Get-SwHubNodeLookups` | Pulls distinct live `Vendor` and `MachineType` values directly from `Orion.Nodes` to populate UI dropdowns. |
@@ -21,12 +25,13 @@ Houses **`SwHub.Core.psm1`**, the single shared PowerShell module imported by ev
 
 ---
 
-## Connection Mode Logic (`Connect-SwHub`)
+## Connection & Per-Server Auth Logic (`Connect-SwHub`)
 
-1. **`Auto` (Default):** Checks whether the `SWInformationService` Windows service exists locally. If yes -> `Local`; if no -> `Remote`.
-2. **`Local`:** Connects to `localhost` using `-Trusted` (no credential prompt needed on an Orion server).
-3. **`Remote`:** Resolves credentials in order:
-   * Explicit `-Credential` parameter (used by Web UI RAM-only session overrides)
+1. **`Auto` Mode (Default):** Checks whether `SWInformationService` exists locally and whether the target is the local Orion server (`Local` vs. `Remote`), and checks `server_auth.json` for a saved per-server `-AuthType`.
+2. **`Trusted` Auth:** Connects using Windows `Trusted` authentication (`-Trusted`).
+3. **`Certificate` Auth:** Connects using the SWIS client certificate (`Connect-Swis -Certificate`).
+4. **`Credential` Auth:** Resolves credentials strictly per target server in order:
+   * Explicit `-Credential` parameter (used by Web UI per-server RAM session overrides)
    * Process environment variables (`$env:SWHUB_USER` / `$env:SWHUB_PASS`)
-   * Saved DPAPI-encrypted XML file at `CredentialPath` (`C:\ProgramData\SwHub\orion_cred.xml`)
-   * Interactive `Get-Credential` prompt (unless `-NonInteractive` is set), which saves the encrypted XML for future runs.
+   * Per-server DPAPI-encrypted XML (`C:\ProgramData\SwHub\cred_<host>.xml`, falling back to `orion_cred.xml` for the default `OrionServer`)
+   * Interactive `Get-Credential` prompt (unless `-NonInteractive` is set), which saves the encrypted per-server XML for future runs.

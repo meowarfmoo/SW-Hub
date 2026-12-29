@@ -3,7 +3,7 @@
 // "We're gonna need a bigger disk... or fewer orphaned mount points."
 // Controller for Volume Explorer & Audit: capacity bars, stale/orphaned mount
 // presets, Volume Custom Property filters, polling-aware SVG history charts,
-// Saved Presets, CSV Export, and Dry-Run-first volume cleanup.
+// Saved Presets, CSV/PNG Exports, and Dry-Run-first volume cleanup.
 // ============================================================================
 
 // #region 01. TELEMETRY COLUMN DEFINITIONS & AUDIT PRESETS
@@ -290,7 +290,10 @@ const VolumeUI = {
               <strong id="vol-grid-title">Multi-Volume Graph Grid</strong>
               <span class="ifs-grid-sub" id="vol-grid-sub"></span>
             </div>
-            <button type="button" class="sw-btn sw-btn-secondary" onclick="VolumeUI.closeGraphGrid()">Close Graph Grid</button>
+            <div class="panel-header-right">
+              <button type="button" class="sw-btn sw-btn-secondary" onclick="VolumeUI.exportGridPng()" title="Stitch all visible Graph Grid charts into one PNG download">Export Grid PNG</button>
+              <button type="button" class="sw-btn sw-btn-secondary" onclick="VolumeUI.closeGraphGrid()">Close Graph Grid</button>
+            </div>
           </div>
           <div id="vol-grid-cards" class="ifs-grid-cards"></div>
         </div>
@@ -1049,6 +1052,16 @@ const VolumeUI = {
       });
     } catch (err) {
       cardsEl.innerHTML = `<div class="swhub-chart-empty">Error loading Graph Grid: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
+    }
+  },
+
+  async exportGridPng() {
+    const panel = document.getElementById('vol-graph-grid-panel');
+    const title = document.getElementById('vol-grid-title')?.textContent || 'Volume Graph Grid';
+    const sub   = document.getElementById('vol-grid-sub')?.textContent || '';
+    const ok = await window.SwHubCharts.exportGridPng(panel, title, sub);
+    if (ok) {
+      SwHubUI.log(`Exported stitched Volume Graph Grid PNG${SwHubCloak.enabled ? ' (Cloak-masked)' : ''}.`, 'ok');
     }
   },
 

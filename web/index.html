@@ -16,7 +16,7 @@
     </div>
 
     <div class="sw-topbar-right">
-      <div class="sw-conn-pill" id="conn-pill" onclick="SwHubUI.openConnModal()" title="Click to test or switch target Orion server">
+      <div class="sw-conn-pill" id="conn-pill" onclick="SwHubUI.openConnModal()" title="Click to test or switch target Orion server &amp; auth method">
         <span class="status-dot dot-warn" id="conn-dot"></span>
         <span class="conn-server" id="conn-server">Loading...</span>
         <span class="conn-mode" id="conn-mode">AUTO</span>
@@ -71,7 +71,7 @@
             <div class="view-subtitle">Modular, upgrade-proof SolarWinds Platform management console.</div>
           </div>
           <div class="view-actions">
-            <button class="sw-btn sw-btn-primary" onclick="SwHubUI.openConnModal()">Switch Server / Mode</button>
+            <button class="sw-btn sw-btn-primary" onclick="SwHubUI.openConnModal()">Switch Server / Auth</button>
           </div>
         </div>
 
@@ -434,35 +434,55 @@
   <div class="modal-backdrop hidden" id="conn-modal">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Orion Server &amp; Connection Mode</h3>
+        <h3>Orion Server &amp; Authentication</h3>
         <button class="modal-close" onclick="SwHubUI.closeConnModal()">&times;</button>
       </div>
       <div class="modal-body">
         <div class="form-row">
           <label for="input-server">Orion Server Hostname / FQDN</label>
-          <input type="text" id="input-server" placeholder="oriondev" />
+          <input type="text" id="input-server" list="hub-saved-servers-list" placeholder="ORION-DEV-01" oninput="SwHubUI.onConnServerInput()" />
         </div>
-
-        <div class="form-row">
-          <label for="input-mode">Connection Mode</label>
-          <select id="input-mode">
-            <option value="Auto">Auto (Detect Local Orion vs. Remote Laptop)</option>
-            <option value="Remote">Remote (Credential / DPAPI Vault)</option>
-            <option value="Local">Local (On-Server Trusted Auth)</option>
-          </select>
-        </div>
-
-        <div class="form-divider">Optional Session Credentials (RAM Only - Leave Blank to Use Vault)</div>
 
         <div class="form-grid-2">
           <div class="form-row">
-            <label for="input-user">Username (Optional)</label>
-            <input type="text" id="input-user" placeholder="DOMAIN\user or Orion user" autocomplete="off" />
+            <label for="input-mode">Connection Mode</label>
+            <select id="input-mode">
+              <option value="Auto">Auto (Local vs. Remote)</option>
+              <option value="Remote">Remote</option>
+              <option value="Local">Local (On-Server)</option>
+            </select>
           </div>
           <div class="form-row">
-            <label for="input-pass">Password (Optional)</label>
-            <input type="password" id="input-pass" placeholder="Stored in RAM only" autocomplete="off" />
+            <label for="input-auth-type">Authentication Method</label>
+            <select id="input-auth-type" onchange="SwHubUI.onConnAuthTypeChange()">
+              <option value="Auto">Auto (Vault / Local Trusted)</option>
+              <option value="Credential">Username / Password / Vault</option>
+              <option value="Certificate">Certificate (SWIS Client Cert)</option>
+              <option value="Trusted">Trusted (Windows Identity)</option>
+            </select>
           </div>
+        </div>
+
+        <div class="cp-field-hint" id="conn-vault-status" style="margin-bottom:8px;">Checking per-server vault status...</div>
+
+        <div id="conn-cred-fields">
+          <div class="form-divider">Credentials (Leave Blank to Use Per-Server DPAPI Vault)</div>
+
+          <div class="form-grid-2">
+            <div class="form-row">
+              <label for="input-user">Username (Optional)</label>
+              <input type="text" id="input-user" placeholder="DOMAIN\user or Orion user" autocomplete="off" />
+            </div>
+            <div class="form-row">
+              <label for="input-pass">Password (Optional)</label>
+              <input type="password" id="input-pass" placeholder="RAM or save to DPAPI vault" autocomplete="off" />
+            </div>
+          </div>
+
+          <label class="ifs-inline-toggle" style="margin-top:4px;" title="Encrypts this username/password for this specific server via Windows DPAPI under C:\ProgramData\SwHub\">
+            <input type="checkbox" id="input-save-vault" />
+            <span>Save credentials to local DPAPI vault for this server</span>
+          </label>
         </div>
 
         <div class="modal-feedback hidden" id="modal-feedback"></div>
@@ -477,6 +497,7 @@
 
   <datalist id="hub-vendors-list"></datalist>
   <datalist id="hub-machinetypes-list"></datalist>
+  <datalist id="hub-saved-servers-list"></datalist>
 
   <!-- Modular SW-Hub Frontend Controllers (Core + Domain Modules) -->
   <script src="/assets/swhub-charts.js"></script>

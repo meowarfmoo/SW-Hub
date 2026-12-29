@@ -3,7 +3,7 @@
 // "Look at all those blinking lights... half of them are probably 0 bps."
 // Controller for Interface Explorer & Graphs: live telemetry columns, dynamic
 // Interface Custom Property filters, polling-aware SVG charts, Graph Grid,
-// Saved Presets, CSV Export, and handoff straight into Interface Discovery.
+// Saved Presets, CSV/PNG Exports, and handoff straight into Interface Discovery.
 // ============================================================================
 
 // #region 01. TELEMETRY COLUMN DEFINITIONS & STATE
@@ -169,7 +169,10 @@ const IfSearchUI = {
           <strong id="ifs-grid-title">Multi-Interface Graph Grid</strong>
           <span class="ifs-grid-sub" id="ifs-grid-sub"></span>
         </div>
-        <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
+        <div class="panel-header-right">
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.exportGridPng()" title="Stitch all visible Graph Grid charts into one PNG download">Export Grid PNG</button>
+          <button type="button" class="sw-btn sw-btn-secondary" onclick="IfSearchUI.closeGraphGrid()">Close Graph Grid</button>
+        </div>
       </div>
       <div id="ifs-grid-combined"></div>
       <div id="ifs-grid-cards" class="ifs-grid-cards"></div>
@@ -214,14 +217,14 @@ const IfSearchUI = {
     if (!name || !name.trim()) return;
 
     const state = {
-      nodeCaptionLike:      SwHubCloak.getInputRealValue('ifs-node').trim(),
-      interfaceCaptionLike: SwHubCloak.getInputRealValue('ifs-caption').trim(),
-      vendor:               document.getElementById('ifs-vendor')?.value.trim() || '',
-      statusFilter:         document.getElementById('ifs-status')?.value || '',
-      maxRows:              document.getElementById('ifs-max')?.value || '250',
-      hideIdle:             !!document.getElementById('ifs-hide-idle')?.checked,
-      cpFilters:            this.cpFilters,
-      selectedCpCols:       Array.from(this.selectedCpCols),
+      nodeCaptionLike:       SwHubCloak.getInputRealValue('ifs-node').trim(),
+      interfaceCaptionLike:  SwHubCloak.getInputRealValue('ifs-caption').trim(),
+      vendor:                document.getElementById('ifs-vendor')?.value.trim() || '',
+      statusFilter:          document.getElementById('ifs-status')?.value || '',
+      maxRows:               document.getElementById('ifs-max')?.value || '250',
+      hideIdle:              !!document.getElementById('ifs-hide-idle')?.checked,
+      cpFilters:             this.cpFilters,
+      selectedCpCols:        Array.from(this.selectedCpCols),
       selectedTelemetryCols: Array.from(this.selectedTelemetryCols)
     };
 
@@ -899,6 +902,16 @@ const IfSearchUI = {
       });
     } catch (err) {
       cardsEl.innerHTML = `<div class="swhub-chart-empty">Error loading Graph Grid: ${escHtml(SwHubCloak.maskFreeText(err.message))}</div>`;
+    }
+  },
+
+  async exportGridPng() {
+    const panel = document.getElementById('ifs-graph-grid-panel');
+    const title = document.getElementById('ifs-grid-title')?.textContent || 'Interface Graph Grid';
+    const sub   = document.getElementById('ifs-grid-sub')?.textContent || '';
+    const ok = await window.SwHubCharts.exportGridPng(panel, title, sub);
+    if (ok) {
+      SwHubUI.log(`Exported stitched Interface Graph Grid PNG${SwHubCloak.enabled ? ' (Cloak-masked)' : ''}.`, 'ok');
     }
   },
 

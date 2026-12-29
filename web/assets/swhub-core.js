@@ -2,7 +2,7 @@
 // web/assets/swhub-core.js
 // "One file to rule them all... well, the core shell anyway."
 // Core API layer, shared state, Cloak/Demo Mode, Permissions, Presets,
-// CSV Export, Quick Server Switcher, Sidebar & Bootstrap.
+// CSV Export, Per-Server Auth Switcher, Sidebar & Bootstrap.
 // ============================================================================
 
 // #region 01. API SERVICE LAYER
@@ -224,7 +224,6 @@ const SwHubCloak = {
   IP_PREFIXES: ['198.51.100', '203.0.113', '192.0.2'],
 
   ensureToggleButton() {
-    // 1. Split topbar into 3 anchored zones so resizing the server/perms pills never shifts buttons
     const topbar   = document.querySelector('.sw-topbar');
     const rightBox = document.querySelector('.sw-topbar-right');
     const connPill = document.getElementById('conn-pill');
@@ -258,7 +257,6 @@ const SwHubCloak = {
       centerBox.appendChild(pBtn);
     }
 
-    // 2. Insert fixed-width Cloak toggle at the start of the right button group
     if (rightBox && !document.getElementById('btn-cloak-toggle')) {
       const btn = document.createElement('button');
       btn.id = 'btn-cloak-toggle';
@@ -282,6 +280,19 @@ const SwHubCloak = {
     return this.serverMap.get(key);
   },
 
+  resolveUnmaskedServer(inputText) {
+    const raw = String(inputText ?? '').trim();
+    if (!this.enabled || !raw) return raw;
+    for (const [realKey, masked] of this.serverMap.entries()) {
+      if (masked.toLowerCase() === raw.toLowerCase()) {
+        const saved = asArray(SwHubState.health?.savedServers);
+        const match = saved.find(s => String(s).toLowerCase() === realKey);
+        return match || realKey;
+      }
+    }
+    return raw;
+  },
+
   maskWebEngine(val) {
     if (!this.enabled || !val) return val || '';
     return 'ORION-DEMO-WEB01';
@@ -295,6 +306,7 @@ const SwHubCloak = {
   maskAccount(val) {
     const raw = String(val ?? '').trim();
     if (!this.enabled || !raw) return raw;
+    if (raw === 'Certificate Auth') return raw;
     if (raw.includes('(AD Group)')) return 'DEMO\\Orion-Admins (AD Group)';
     if (raw.includes('\\')) return 'DEMO\\orion-admin';
     return 'demo-admin';
@@ -450,7 +462,7 @@ const SwHubCloak = {
     }
 
     const acct = SwHubState.permissions?.accountName;
-    if (acct && acct !== 'Unknown' && acct.length >= 3) {
+    if (acct && acct !== 'Unknown' && acct !== 'Certificate Auth' && acct.length >= 3) {
       const esc = acct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       out = out.replace(new RegExp(esc, 'gi'), 'DEMO\\orion-admin');
     }
@@ -1024,11 +1036,19 @@ const SwHubUI = {
     this.log(`Opened module stage: [${mod.category}] ${mod.name} (v${mod.version})`);
   },
 
-  // #region 03A. HEALTH, CONNECTION & QUICK SERVER SWITCH
+  // #region 03A. HEALTH, PER-SERVER AUTH & QUICK SERVER SWITCH
+  getServerProfile(serverName) {
+    const profiles = SwHubState.health?.serverProfiles || {};
+    const key = String(serverName || '').trim().toLowerCase();
+    for (const [k, v] of Object.entries(profiles)) {
+      if (k.toLowerCase() === key) return v;
+    }
+    return null;
+  },
+
   renderQuickServers() {
     const qSel = document.getElementById('quick-server-select');
-    if (!qSel) return;
-
+    const dl   = document.getElementById('hub-saved-servers-list');
     const list = asArray(SwHubState.health?.savedServers).filter(Boolean);
     const activeSrv = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
 
@@ -1036,15 +1056,22 @@ const SwHubUI = {
       list.push(activeSrv);
     }
 
+    if (dl) {
+      dl.innerHTML = list.map(s => `<option value="${escHtml(SwHubCloak.maskServer(s))}"></option>`).join('');
+    }
+
+    if (!qSel) return;
     if (list.length <= 1) {
       qSel.classList.add('hidden');
       return;
     }
 
     qSel.innerHTML = list.map(s => {
+      const prof = this.getServerProfile(s);
       const disp = SwHubCloak.maskServer(s);
+      const tag  = prof?.authType && prof.authType !== 'Auto' ? ` [${prof.authType}]` : '';
       const sel  = (s.toLowerCase() === activeSrv.toLowerCase()) ? 'selected' : '';
-      return `<option value="${escHtml(s)}" ${sel}>${escHtml(disp)}</option>`;
+      return `<option value="${escHtml(s)}" ${sel}>${escHtml(disp + tag)}</option>`;
     }).join('');
     qSel.classList.remove('hidden');
   },
@@ -1056,9 +1083,13 @@ const SwHubUI = {
     if (clean.toLowerCase() === current.toLowerCase()) return;
 
     this.log(`Quick-switching Orion target to ${SwHubCloak.maskServer(clean)}...`, 'info');
-    await this.testConnection({ server: clean });
+    const res = await this.testConnection({ server: clean });
     await this.loadHealth();
-    await this.loadNodeLookups();
+    if (res.ok) {
+      await this.loadNodeLookups();
+    } else if (res.needsAuth) {
+      this.openConnModal(clean, `Enter credentials (or choose Certificate / Trusted auth) for ${SwHubCloak.maskServer(clean)}.`);
+    }
   },
 
   renderConnectionUi() {
@@ -1076,9 +1107,12 @@ const SwHubUI = {
       rootEl.textContent = displayRoot;
       rootEl.title = displayRoot;
 
-      const credBase = h.hasSessionCred
-        ? 'Session creds (RAM)'
-        : (h.hasVaultedCred ? 'DPAPI vault' : 'Windows / Trusted');
+      const effAuth = c?.effectiveAuth || h.authType || 'Auto';
+      let credBase = 'Windows / Trusted';
+      if (effAuth === 'Certificate') credBase = 'SWIS Client Certificate';
+      else if (c?.hasSessionCred ?? h.hasSessionCred) credBase = 'Session creds (RAM)';
+      else if (c?.hasVaultedCred ?? h.hasVaultedCred) credBase = 'Per-server DPAPI vault';
+
       const acctPart = (p && p.accountName && p.accountName !== 'Unknown')
         ? ` • ${SwHubCloak.maskAccount(p.accountName)}`
         : '';
@@ -1086,8 +1120,9 @@ const SwHubUI = {
     }
 
     if (c && c.ok) {
-      document.getElementById('conn-mode').textContent = c.effectiveMode;
-      document.getElementById('kpi-mode').textContent = `${c.effectiveMode} (${c.configuredMode})`;
+      const authTag = c.effectiveAuth ? c.effectiveAuth.toUpperCase() : c.effectiveMode;
+      document.getElementById('conn-mode').textContent = authTag;
+      document.getElementById('kpi-mode').textContent = `${c.effectiveMode} / ${c.effectiveAuth || 'Auto'}`;
       const webName = SwHubCloak.maskWebEngine(c.orionWebServer || 'OK');
       document.getElementById('kpi-web-server').textContent = `Web Engine: ${webName} @ ${c.testedAt}`;
       document.getElementById('kpi-nodes').textContent = Number(c.nodeCount).toLocaleString();
@@ -1127,7 +1162,7 @@ const SwHubUI = {
 
         const p = SwHubState.permissions;
         const pTag = !p || !p.resolved ? 'Unverified' : (p.allowAdmin ? 'Admin' : 'Scoped');
-        this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}) as ${p?.accountName || 'user'} [${pTag}] - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
+        this.log(`SWIS Connected: ${res.rawServer} (${res.effectiveMode}/${res.effectiveAuth || 'Auto'}) as ${p?.accountName || 'user'} [${pTag}] - ${res.nodeCount} nodes, ${res.interfaceCount} interfaces.`, 'ok');
 
         if (overrides && overrides.server) {
           if (typeof IfSearchUI !== 'undefined') {
@@ -1147,6 +1182,7 @@ const SwHubUI = {
       } else {
         dot.className = 'status-dot dot-down';
         SwHubState.permissions = null;
+        this.renderConnectionUi();
         this.renderPermissionsUi();
         document.getElementById('kpi-web-server').textContent = `Failed @ ${res.testedAt}`;
         this.log(`SWIS Connection Failed: ${res.error}`, 'err');
@@ -1159,15 +1195,67 @@ const SwHubUI = {
     }
   },
 
-  openConnModal() {
-    const realSrv = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
+  onConnServerInput() {
+    const rawInput = document.getElementById('input-server')?.value || '';
+    const realSrv  = SwHubCloak.resolveUnmaskedServer(rawInput);
+    const prof     = this.getServerProfile(realSrv);
+    const authEl   = document.getElementById('input-auth-type');
+    const hintEl   = document.getElementById('conn-vault-status');
+
+    if (prof && authEl) {
+      authEl.value = prof.authType || 'Auto';
+    }
+    this.onConnAuthTypeChange();
+
+    if (!hintEl) return;
+    if (!realSrv) {
+      hintEl.textContent = 'Enter a server hostname to inspect per-server DPAPI vault status.';
+      return;
+    }
+    if (prof) {
+      const parts = [];
+      parts.push(prof.hasVaultedCred ? 'DPAPI vault: Saved' : 'DPAPI vault: None');
+      if (prof.hasSessionCred) parts.push('RAM session: Active');
+      if (prof.authType && prof.authType !== 'Auto') parts.push(`Saved auth: ${prof.authType}`);
+      hintEl.textContent = parts.join(' | ');
+    } else {
+      hintEl.textContent = 'New server target - enter credentials or choose Certificate / Trusted auth.';
+    }
+  },
+
+  onConnAuthTypeChange() {
+    const authType = document.getElementById('input-auth-type')?.value || 'Auto';
+    const credBox  = document.getElementById('conn-cred-fields');
+    if (!credBox) return;
+    const hideCreds = (authType === 'Trusted' || authType === 'Certificate');
+    credBox.classList.toggle('hidden', hideCreds);
+  },
+
+  openConnModal(overrideServer = null, noticeText = null) {
+    const realSrv = overrideServer || SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
     document.getElementById('input-server').value = SwHubCloak.maskServer(realSrv);
-    document.getElementById('input-mode').value = SwHubState.health?.connectionMode || 'Auto';
-    document.getElementById('input-user').value = '';
-    document.getElementById('input-pass').value = '';
+    document.getElementById('input-mode').value   = SwHubState.health?.connectionMode || 'Auto';
+    document.getElementById('input-user').value   = '';
+    document.getElementById('input-pass').value   = '';
+    const saveEl = document.getElementById('input-save-vault');
+    if (saveEl) saveEl.checked = false;
+
+    const prof   = this.getServerProfile(realSrv);
+    const authEl = document.getElementById('input-auth-type');
+    if (authEl) {
+      authEl.value = prof?.authType || SwHubState.health?.authType || 'Auto';
+    }
+
+    this.onConnServerInput();
+
     const fb = document.getElementById('modal-feedback');
-    fb.className = 'modal-feedback hidden';
-    fb.textContent = '';
+    if (noticeText) {
+      fb.className = 'modal-feedback err';
+      fb.textContent = noticeText;
+    } else {
+      fb.className = 'modal-feedback hidden';
+      fb.textContent = '';
+    }
     document.getElementById('conn-modal').classList.remove('hidden');
   },
 
@@ -1180,22 +1268,17 @@ const SwHubUI = {
     fb.className = 'modal-feedback';
     fb.textContent = 'Testing SWIS connection...';
 
-    let srvInput = document.getElementById('input-server').value.trim();
-    if (SwHubCloak.enabled) {
-      const realSrv = SwHubState.lastConn?.rawServer || SwHubState.health?.orionServer || '';
-      if (srvInput === SwHubCloak.maskServer(realSrv) || /^orion-demo(-\d+)?\.example\.local$/i.test(srvInput)) {
-        for (const [k, v] of SwHubCloak.serverMap.entries()) {
-          if (v.toLowerCase() === srvInput.toLowerCase()) { srvInput = k; break; }
-        }
-        if (/^orion-demo(-\d+)?\.example\.local$/i.test(srvInput)) srvInput = realSrv;
-      }
-    }
+    const srvInput = SwHubCloak.resolveUnmaskedServer(document.getElementById('input-server').value.trim());
+    const authType = document.getElementById('input-auth-type')?.value || 'Auto';
+    const saveVault = !!document.getElementById('input-save-vault')?.checked;
 
     const payload = {
-      server: srvInput,
-      mode: document.getElementById('input-mode').value,
-      username: document.getElementById('input-user').value.trim(),
-      password: document.getElementById('input-pass').value
+      server:    srvInput,
+      mode:      document.getElementById('input-mode').value,
+      authType,
+      username:  document.getElementById('input-user').value.trim(),
+      password:  document.getElementById('input-pass').value,
+      saveVault
     };
 
     const res = await this.testConnection(payload);
@@ -1203,13 +1286,14 @@ const SwHubUI = {
       fb.className = 'modal-feedback ok';
       fb.textContent = SwHubCloak.maskFreeText(res.message);
       await this.loadHealth();
+      await this.loadNodeLookups();
       setTimeout(() => this.closeConnModal(), 650);
     } else {
       fb.className = 'modal-feedback err';
       fb.textContent = SwHubCloak.maskFreeText(res.error || 'Connection failed.');
     }
   },
-  // #endregion 03A. HEALTH, CONNECTION & QUICK SERVER SWITCH
+  // #endregion 03A. HEALTH, PER-SERVER AUTH & QUICK SERVER SWITCH
 
   // #region 03B. MODULES, CLEAN SIDEBAR NAV & LOGS
   async loadModules() {

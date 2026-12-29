@@ -2,7 +2,7 @@
 // web/assets/swhub-charts.js
 // "Enhance. Stop. Move in. Pull out." - Zero-dependency SVG Chart Engine.
 // Handles polling-cycle (StatCollection) normalization, hover tooltips,
-// series toggles, combined bandwidth rollup, and client-side PNG export.
+// series toggles, combined bandwidth rollup, single PNG & stitched Grid PNG export.
 // ============================================================================
 
 // #region 01. METRIC DEFINITIONS & FORMATTERS
@@ -151,7 +151,6 @@ window.SwHubCharts = (() => {
       return { bucketMin: fixed, effectiveCadenceMin: Math.max(fixed, pollMin, medMin || fixed), modeLabel: `${fixed}m Fit` };
     }
 
-    // Auto-Fit: align to the coarser of StatCollection and actual Orion sample cadence
     const autoBucket = Math.max(pollMin, medMin || pollMin);
     return { bucketMin: autoBucket, effectiveCadenceMin: autoBucket, modeLabel: `Auto (${autoBucket}m)` };
   }
@@ -167,12 +166,10 @@ window.SwHubCharts = (() => {
       return { rows: [], bucketMin, effectiveCadenceMin, modeLabel };
     }
 
-    // Raw mode: keep exact SWIS timestamps as-is
     if (bucketMin <= 0) {
       return { rows: sorted, bucketMin: 0, effectiveCadenceMin, modeLabel };
     }
 
-    // Snap timestamps to aligned buckets so polling cadence matches chart resolution cleanly
     const bucketMs = bucketMin * 60000;
     const buckets  = new Map();
 
@@ -217,7 +214,6 @@ window.SwHubCharts = (() => {
   }
 
   function buildCombinedBandwidth(interfaces, fitMode) {
-    // Align all selected interfaces to a shared bucket (>= slowest StatCollection) before summing
     const maxPoll = Math.max(...interfaces.map(i => Number(i.statCollection) || 9), 5);
     const sharedFit = (fitMode === 'auto' || fitMode === 'raw') ? String(Math.max(maxPoll, 15)) : fitMode;
     const bucketMin = Math.max(1, Number(sharedFit) || 15);
@@ -248,7 +244,6 @@ window.SwHubCharts = (() => {
     }
 
     const pts = Array.from(byBucket.values()).sort((a, b) => a[0] - b[0]);
-    // Trim in-progress final bucket if multiple buckets exist so combined line doesn't dip artificially
     if (pts.length > 2) pts.pop();
 
     return {
@@ -261,87 +256,236 @@ window.SwHubCharts = (() => {
   }
   // #endregion 02. POLLING-AWARE NORMALIZATION & BUCKETING
 
-  // #region 03. PNG EXPORT HELPER (ZERO DEPENDENCIES)
-  function exportChartPng(wrapEl, titleText, metaText, statsText, metricDef, hiddenKeys) {
+  // #region 03. SINGLE & STITCHED GRID PNG EXPORT HELPERS
+  function rasterizeSvgElement(svgEl) {
+    return new Promise((resolve, reject) => {
+      const vb = (svgEl.getAttribute('viewBox') || '0 0 680 230').split(/\s+/).map(Number);
+      const svgW = vb[2] || 680;
+      const svgH = vb[3] || 230;
+
+      const clone = svgEl.cloneNode(true);
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      clone.setAttribute('width', String(svgW));
+      clone.setAttribute('height', String(svgH));
+      clone.querySelectorAll('.swhub-crosshair, .swhub-hit').forEach(n => n.remove());
+
+      const xml     = new XMLSerializer().serializeToString(clone);
+      const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+      const url     = URL.createObjectURL(svgBlob);
+
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve({ img, svgW, svgH });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Failed to rasterize SVG chart.'));
+      };
+      img.src = url;
+    });
+  }
+
+  function triggerCanvasPngDownload(canvas, fileBase) {
+    const safeName = String(fileBase || 'chart')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 64) || 'chart';
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `swhub-${safeName}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function exportChartPng(wrapEl, titleText, metaText, statsText, metricDef, hiddenKeys) {
     const svgEl = wrapEl.querySelector('svg.swhub-svg');
     if (!svgEl) return;
 
-    const vb = (svgEl.getAttribute('viewBox') || '0 0 680 230').split(/\s+/).map(Number);
-    const svgW = vb[2] || 680;
-    const svgH = vb[3] || 230;
+    const { img, svgW, svgH } = await rasterizeSvgElement(svgEl);
+    const scale   = 2;
+    const headerH = 54;
+    const padX    = 14;
+    const outW    = svgW + padX * 2;
+    const outH    = svgH + headerH + 10;
 
-    const clone = svgEl.cloneNode(true);
-    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    clone.setAttribute('width', String(svgW));
-    clone.setAttribute('height', String(svgH));
-    clone.querySelectorAll('.swhub-crosshair, .swhub-hit').forEach(n => n.remove());
+    const canvas = document.createElement('canvas');
+    canvas.width  = outW * scale;
+    canvas.height = outH * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
 
-    const xml = new XMLSerializer().serializeToString(clone);
-    const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.fillStyle = '#f99d1c';
+    ctx.fillRect(0, 0, outW, 3);
 
-    const img = new Image();
-    img.onload = () => {
-      const scale   = 2;
-      const headerH = 54;
-      const padX    = 14;
-      const outW    = svgW + padX * 2;
-      const outH    = svgH + headerH + 10;
+    ctx.fillStyle = '#222931';
+    ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+    ctx.fillText(titleText || metricDef.label, padX, 22, outW - padX * 2);
 
-      const canvas = document.createElement('canvas');
-      canvas.width  = outW * scale;
-      canvas.height = outH * scale;
-      const ctx = canvas.getContext('2d');
-      ctx.scale(scale, scale);
+    ctx.fillStyle = '#5f6c7b';
+    ctx.font = '11px Consolas, "Courier New", monospace';
+    const subLine = [metaText, statsText].filter(Boolean).join('  |  ');
+    ctx.fillText(subLine, padX, 38, outW - padX * 2);
 
-      // Crisp white card background
+    let lx = padX;
+    ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+    metricDef.series.filter(s => !hiddenKeys.has(s.key)).forEach(s => {
+      ctx.fillStyle = s.color;
+      ctx.fillRect(lx, 46, 9, 9);
+      ctx.fillStyle = '#334155';
+      ctx.fillText(s.name, lx + 13, 54);
+      lx += ctx.measureText(s.name).width + 26;
+    });
+
+    ctx.drawImage(img, padX, headerH, svgW, svgH);
+    triggerCanvasPngDownload(canvas, titleText || metricDef.label);
+  }
+
+  async function exportGridPng(gridPanelEl, gridTitle = 'SW-Hub Graph Grid', gridSub = '') {
+    if (!gridPanelEl) return false;
+    const cardEls = Array.from(gridPanelEl.querySelectorAll('.ifs-graph-card'))
+      .filter(c => c.querySelector('svg.swhub-svg'));
+
+    if (cardEls.length === 0) {
+      alert('No rendered charts found in the Graph Grid to export.');
+      return false;
+    }
+
+    const maskText = (t) => (window.SwHubCloak && window.SwHubCloak.enabled)
+      ? window.SwHubCloak.maskFreeText(t)
+      : String(t || '');
+
+    const cardSpecs = await Promise.all(cardEls.map(async (card) => {
+      const svgEl = card.querySelector('svg.swhub-svg');
+      const { img, svgW, svgH } = await rasterizeSvgElement(svgEl);
+      const headNode = maskText(card.querySelector('.ifs-graph-card-head strong')?.textContent || '');
+      const headSub  = maskText(card.querySelector('.ifs-graph-card-head .ifs-graph-card-sub')?.textContent || '');
+      const pills    = Array.from(card.querySelectorAll('.swhub-chart-pill')).map(el => el.textContent.trim()).join(' | ');
+      const stats    = card.querySelector('.swhub-chart-stats')?.textContent.trim() || '';
+      const legend   = Array.from(card.querySelectorAll('.swhub-legend-btn:not(.is-hidden)')).map(btn => ({
+        name:  btn.textContent.trim(),
+        color: btn.querySelector('.swhub-legend-swatch')?.style.backgroundColor || '#0073ae'
+      }));
+
+      return {
+        isCombined: card.classList.contains('ifs-graph-card-combined'),
+        headNode,
+        headSub,
+        metaLine: [pills, stats].filter(Boolean).join('  |  '),
+        legend,
+        img,
+        svgW,
+        svgH
+      };
+    }));
+
+    const combinedCards = cardSpecs.filter(c => c.isCombined);
+    const regularCards  = cardSpecs.filter(c => !c.isCombined);
+
+    const pad    = 18;
+    const gap    = 14;
+    const topH   = 56;
+    const cols   = regularCards.length >= 2 ? 2 : 1;
+    const cardW  = cols === 2 ? 560 : 760;
+    const totalW = pad * 2 + cols * cardW + (cols - 1) * gap;
+    const cardHdrH = 68;
+    const chartH   = 190;
+    const cardH    = cardHdrH + chartH + 10;
+
+    const regularRows = Math.ceil(regularCards.length / cols);
+    const totalH = topH
+      + (combinedCards.length * (cardH + gap))
+      + (regularRows * cardH)
+      + (Math.max(0, regularRows - 1) * gap)
+      + pad;
+
+    const scale = cardSpecs.length > 12 ? 1.5 : 2;
+    const canvas = document.createElement('canvas');
+    canvas.width  = totalW * scale;
+    canvas.height = totalH * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(scale, scale);
+
+    // Outer background & dark SolarWinds-inspired header band
+    ctx.fillStyle = '#f2f4f7';
+    ctx.fillRect(0, 0, totalW, totalH);
+    ctx.fillStyle = '#222931';
+    ctx.fillRect(0, 0, totalW, topH - 3);
+    ctx.fillStyle = '#f99d1c';
+    ctx.fillRect(0, topH - 3, totalW, 3);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 15px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+    ctx.fillText(maskText(gridTitle), pad, 23, totalW - pad * 2 - 180);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '11.5px Consolas, "Courier New", monospace';
+    ctx.fillText(maskText(gridSub), pad, 41, totalW - pad * 2 - 180);
+
+    const stamp = new Date().toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(`SW-Hub | ${stamp}`, totalW - pad, 34);
+    ctx.textAlign = 'left';
+
+    const drawCard = (spec, x, y, w) => {
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, outW, outH);
-      ctx.fillStyle = '#f99d1c';
-      ctx.fillRect(0, 0, outW, 3);
+      ctx.fillRect(x, y, w, cardH);
+      ctx.strokeStyle = '#d5dce2';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, y, w, cardH);
+      ctx.fillStyle = spec.isCombined ? '#f99d1c' : '#0073ae';
+      ctx.fillRect(x, y, w, 3);
 
-      // Title + summary stats
+      const innerX = x + 12;
+      const innerW = w - 24;
+
       ctx.fillStyle = '#222931';
-      ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
-      ctx.fillText(titleText || metricDef.label, padX, 22, outW - padX * 2);
+      ctx.font = 'bold 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+      const titleLine = spec.headSub ? `${spec.headNode} - ${spec.headSub}` : spec.headNode;
+      ctx.fillText(titleLine, innerX, y + 20, innerW);
 
       ctx.fillStyle = '#5f6c7b';
-      ctx.font = '11px Consolas, "Courier New", monospace';
-      const subLine = [metaText, statsText].filter(Boolean).join('  |  ');
-      ctx.fillText(subLine, padX, 38, outW - padX * 2);
+      ctx.font = '10.5px Consolas, "Courier New", monospace';
+      ctx.fillText(spec.metaLine, innerX, y + 36, innerW);
 
-      // Active series legend strip
-      let lx = padX;
-      ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
-      metricDef.series.filter(s => !hiddenKeys.has(s.key)).forEach(s => {
-        ctx.fillStyle = s.color;
-        ctx.fillRect(lx, 46, 9, 9);
+      let lx = innerX;
+      ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
+      spec.legend.forEach(item => {
+        if (lx > x + w - 80) return;
+        ctx.fillStyle = item.color;
+        ctx.fillRect(lx, y + 45, 8, 8);
         ctx.fillStyle = '#334155';
-        ctx.fillText(s.name, lx + 13, 54);
-        lx += ctx.measureText(s.name).width + 26;
+        ctx.fillText(item.name, lx + 12, y + 53);
+        lx += ctx.measureText(item.name).width + 22;
       });
 
-      ctx.drawImage(img, padX, headerH, svgW, svgH);
-      URL.revokeObjectURL(url);
+      ctx.drawImage(spec.img, innerX, y + cardHdrH, innerW, chartH);
+    };
 
-      const safeTitle = String(titleText || metricDef.label)
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 60) || 'chart';
-      const a = document.createElement('a');
-      a.href = canvas.toDataURL('image/png');
-      a.download = `swhub-${safeTitle}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-    };
-    img.src = url;
+    let curY = topH + 10;
+    for (const c of combinedCards) {
+      drawCard(c, pad, curY, totalW - pad * 2);
+      curY += cardH + gap;
+    }
+
+    regularCards.forEach((c, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x   = pad + col * (cardW + gap);
+      const y   = curY + row * (cardH + gap);
+      drawCard(c, x, y, cardW);
+    });
+
+    const dateTag = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    triggerCanvasPngDownload(canvas, `grid-${gridTitle}-${dateTag}`);
+    return true;
   }
-  // #endregion 03. PNG EXPORT HELPER (ZERO DEPENDENCIES)
+  // #endregion 03. SINGLE & STITCHED GRID PNG EXPORT HELPERS
 
   // #region 04. SVG RENDERER & INTERACTIVE TOOLTIP
   function renderChart(container, entityData, opts = {}) {
@@ -359,7 +503,6 @@ window.SwHubCharts = (() => {
     const wrap = document.createElement('div');
     wrap.className = 'swhub-chart-wrap';
 
-    // Header bar: Polling cadence badge + summary stats + PNG export button
     const pollPlain = `Poll: ${entityData.statCollection || 9}m | Fit: ${norm.modeLabel} | ${rows.length} pt(s)`;
     const pollBadge = `Poll: ${entityData.statCollection || 9}m &bull; Fit: ${norm.modeLabel}`;
     const header = document.createElement('div');
@@ -385,7 +528,6 @@ window.SwHubCharts = (() => {
       });
     }
 
-    // Legend with clickable series toggles
     const legend = document.createElement('div');
     legend.className = 'swhub-chart-legend';
     metricDef.series.forEach(s => {
@@ -403,7 +545,6 @@ window.SwHubCharts = (() => {
     });
     wrap.appendChild(legend);
 
-    // SVG stage + floating tooltip
     const stage = document.createElement('div');
     stage.className = 'swhub-chart-stage';
     const tip = document.createElement('div');
@@ -465,7 +606,6 @@ window.SwHubCharts = (() => {
       const xScale = ts => pad.left + ((ts - minX) / spanX) * plotW;
       const yScale = v  => pad.top + plotH - (Math.max(0, v) / maxY) * plotH;
 
-      // Smart gap threshold: only break line on genuine polling outages (> 2.5x cadence), never on normal polling cycles
       const gapThresholdMs = (fitMode === 'raw')
         ? Number.POSITIVE_INFINITY
         : Math.max(norm.effectiveCadenceMin * 2.5, 15) * 60000;
@@ -473,7 +613,6 @@ window.SwHubCharts = (() => {
       let svgParts = [];
       svgParts.push(`<svg class="swhub-svg" viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none">`);
 
-      // Horizontal gridlines & Y labels
       const yTicks = 4;
       for (let i = 0; i <= yTicks; i++) {
         const val = (maxY / yTicks) * i;
@@ -482,7 +621,6 @@ window.SwHubCharts = (() => {
         svgParts.push(`<text x="${pad.left - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="10" fill="#64748b">${formatValue(val, metricDef.unitType)}</text>`);
       }
 
-      // Vertical X ticks
       const xTicks = Math.min(6, Math.max(2, Math.floor(plotW / 115)));
       for (let i = 0; i <= xTicks; i++) {
         const ts = minX + (spanX / xTicks) * i;
@@ -491,7 +629,6 @@ window.SwHubCharts = (() => {
         svgParts.push(`<text x="${x}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${formatTimeAxis(ts, minutes)}</text>`);
       }
 
-      // Draw each active series (area fills first, then crisp strokes)
       for (const s of activeSeries) {
         const segments = [];
         let seg = [];
@@ -528,7 +665,6 @@ window.SwHubCharts = (() => {
         }
       }
 
-      // Hover crosshair line & transparent hit area
       svgParts.push(`<line class="swhub-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3 3" style="display:none;" />`);
       svgParts.push(`<rect class="swhub-hit" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;" />`);
       svgParts.push(`</svg>`);
@@ -544,7 +680,6 @@ window.SwHubCharts = (() => {
         const relX = ((e.clientX - rect.left) / rect.width) * W;
         const targetTs = minX + ((relX - pad.left) / plotW) * spanX;
 
-        // Binary search nearest timestamp
         let lo = 0, hi = rows.length - 1;
         while (lo < hi) {
           const mid = (lo + hi) >> 1;
@@ -584,5 +719,5 @@ window.SwHubCharts = (() => {
   }
   // #endregion 04. SVG RENDERER & INTERACTIVE TOOLTIP
 
-  return { METRIC_DEFS, renderChart, buildCombinedBandwidth, formatValue, fmtBytes };
+  return { METRIC_DEFS, renderChart, buildCombinedBandwidth, exportGridPng, formatValue, fmtBytes };
 })();
